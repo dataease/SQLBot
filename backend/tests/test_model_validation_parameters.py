@@ -3,9 +3,11 @@
 import ast
 import asyncio
 import json
+from abc import ABC, abstractmethod
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Optional, Type
 from unittest.mock import Mock
 
 import pytest
@@ -60,20 +62,37 @@ def validation():
     namespace["LLMFactory"] = factory
     handler = load_symbol("apps/system/api/aimodel.py", "check_llm", namespace)
 
-    def run(rows):
+    def run(rows, *, protocol=1, provider=None):
+        if provider is not None:
+            namespace.update(
+                ABC=ABC,
+                abstractmethod=abstractmethod,
+                BaseChatModel=object,
+                BaseChatOpenAI=provider,
+                VLLMOpenAI=provider,
+                AzureChatOpenAI=object,
+                Type=Type,
+                lru_cache=lru_cache,
+            )
+            for name in ("BaseLLM", "OpenAILLM", "OpenAIvLLM", "OpenAIAzureLLM", "LLMFactory"):
+                load_symbol("apps/ai_model/model_factory.py", name, namespace)
+            factory.create_llm.side_effect = namespace["LLMFactory"].create_llm
+            namespace["LLMFactory"] = factory
+            provider.return_value = SimpleNamespace(astream=stream)
+
         info = namespace["AiModelCreator"](
             name="test",
             model_type=0,
             base_model="test",
             supplier=15,
-            protocol=1,
+            protocol=protocol,
             api_domain="https://example.test/v1",
             api_key="test-key",
             config_list=rows,
         )
 
         async def consume():
-            response = await handler(info, lambda key, **_kwargs: key)
+            response = await handler(info, lambda key, **kwargs: kwargs.get("msg", key))
             assert isinstance(response, StreamingResponse)
             return [json.loads(chunk) async for chunk in response.body_iterator]
 
@@ -141,3 +160,29 @@ def test_validation_mixed_configuration(validation):
         "max_tokens": 1024,
         "extra_body": {"enable_thinking": False},
     }
+
+
+@pytest.mark.parametrize(
+    "protocol, streaming_key, constructor_options",
+    [
+        (1, "stream_usage", {"model": "test", "api_key": "test-key",
+                             "base_url": "https://example.test/v1"}),
+        (2, "streaming", {"model_name": "test", "openai_api_key": "test-key",
+                          "openai_api_base": "https://example.test/v1"}),
+    ],
+)
+def test_validation_keeps_required_streaming_options(
+    validation, protocol, streaming_key, constructor_options
+):
+    provider = Mock()
+    params = {streaming_key: False, "temperature": 0}
+    params.update({key: "configured-override" for key in constructor_options})
+
+    assert validation(
+        [{"key": key, "val": value, "name": key} for key, value in params.items()],
+        protocol=protocol,
+        provider=provider,
+    ) == params
+    provider.assert_called_once_with(
+        **constructor_options, **{streaming_key: True, "temperature": 0}
+    )
