@@ -1,6 +1,8 @@
+import asyncio
 from typing import List
 
 from fastapi import APIRouter, File, UploadFile, HTTPException
+from sqlmodel import Session
 
 from apps.dashboard.crud.dashboard_service import list_resource, load_resource, \
     create_resource, create_canvas, validate_name, delete_resource, update_resource, update_canvas
@@ -9,6 +11,7 @@ from apps.swagger.i18n import PLACEHOLDER_PREFIX
 from apps.system.schemas.permission import SqlbotPermission, require_permissions
 from common.audit.models.log_model import OperationType, OperationModules
 from common.audit.schemas.logger_decorator import LogConfig, system_log
+from common.core.db import engine
 from common.core.deps import SessionDep, CurrentUser, Trans
 
 router = APIRouter(tags=["Dashboard"], prefix="/dashboard")
@@ -21,8 +24,12 @@ async def list_resource_api(session: SessionDep, dashboard: QueryDashboard, curr
 
 @router.post("/load_resource", summary=f"{PLACEHOLDER_PREFIX}load_resource_api")
 @require_permissions(permission=SqlbotPermission(type='dashboard', keyExpression="dashboard.id"))
-async def load_resource_api(session: SessionDep, current_user: CurrentUser, dashboard: QueryDashboard, trans: Trans):
-    return load_resource(session=session, dashboard=dashboard, current_user=current_user, trans=trans)
+async def load_resource_api(current_user: CurrentUser, dashboard: QueryDashboard, trans: Trans):
+    def load_dashboard():
+        with Session(engine) as session:
+            return load_resource(session=session, dashboard=dashboard, current_user=current_user, trans=trans)
+
+    return await asyncio.to_thread(load_dashboard)
 
 
 @router.post("/create_resource", response_model=BaseDashboard, summary=f"{PLACEHOLDER_PREFIX}create_resource_api")
