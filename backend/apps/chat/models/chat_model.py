@@ -392,6 +392,7 @@ class McpDs(BaseModel):
 
 
 class WsMcp(BaseModel):
+    token: str = Body(description='用户token')
     oid: Optional[str | int] = Body(description='组织ID')
 
 

@@ -161,7 +161,16 @@ async def datasource_list(session: SessionDep, trans: Trans, mcp_ds: McpDs):
 
 
 @router.post("/mcp_model_list", operation_id="mcp_model_list")
-async def get_model_by_ws(session: SessionDep, mcp_oid: WsMcp):
+async def get_model_by_ws(session: SessionDep, trans: Trans, mcp_oid: WsMcp):
+    session_user = get_user(session, mcp_oid.token)
+    if mcp_oid.oid:
+        w_list = await user_ws_options(session, session_user.id, trans)
+        oid_list = [item.id for item in w_list]
+        if int(mcp_oid.oid) not in oid_list:
+            raise HTTPException(status_code=400, detail="The current user is not in the selected workspace")
+
+        session_user.oid = int(mcp_oid.oid)
+
     return get_ai_model_list_by_workspace(session, int(mcp_oid.oid), False)
 
 
