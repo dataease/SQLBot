@@ -14,7 +14,7 @@ from apps.chat.curd.chat import delete_chat_with_user, get_chart_data_with_user,
     list_chats, get_chat_with_records, create_chat, get_chat_chart_data, get_chat_predict_data, \
     get_chat_with_records_with_data, get_chat_record_by_id, \
     format_json_data, format_json_list_data, get_chart_config, list_recent_questions, rename_chat_with_user, \
-    get_chat_log_history, get_chart_data_with_user_live
+    get_chat_log_history, get_chart_data_with_user_live, get_chat_record_for_user
 from apps.chat.models.chat_model import CreateChat, ChatRecord, RenameChat, ChatQuestion, AxisObj, QuickCommand, \
     ChatInfo, Chat, ChatFinishStep, ChatQuestionBase, SimpleChat, ChatItem
 from apps.chat.task.llm import LLMService
@@ -477,16 +477,11 @@ async def analysis_or_predict(session: SessionDep, current_user: CurrentUser, ch
 @router.get("/record/{chat_record_id}/excel/export/{chat_id}", summary=f"{PLACEHOLDER_PREFIX}export_chart_data")
 @system_log(LogConfig(operation_type=OperationType.EXPORT, module=OperationModules.CHAT, resource_id_expr="chat_id", ))
 async def export_excel(session: SessionDep, current_user: CurrentUser, chat_record_id: int, chat_id: int, trans: Trans):
-    chat_record = session.get(ChatRecord, chat_record_id)
-    if not chat_record:
+    chat_record = get_chat_record_for_user(session, current_user, chat_record_id)
+    if chat_record is None:
         raise HTTPException(
             status_code=500,
-            detail=f"ChatRecord with id {chat_record_id} not found"
-        )
-    if chat_record.create_by != current_user.id:
-        raise HTTPException(
-            status_code=500,
-            detail=f"ChatRecord with id {chat_record_id} not Owned by the current user"
+            detail=trans('i18n_permission.permission_resource_limit')
         )
     is_predict_data = chat_record.predict_record_id is not None
 
