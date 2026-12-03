@@ -69,13 +69,14 @@ class BaseLLM(ABC):
 
 class OpenAIvLLM(BaseLLM):
     def _init_llm(self) -> VLLMOpenAI:
-        return VLLMOpenAI(
-            openai_api_key=self.config.api_key or 'Empty',
-            openai_api_base=self.config.api_base_url,
-            model_name=self.config.model_name,
-            streaming=True,
+        options = {
             **self.config.additional_params,
-        )
+            "openai_api_key": self.config.api_key or 'Empty',
+            "openai_api_base": self.config.api_base_url,
+            "model_name": self.config.model_name,
+            "streaming": True,
+        }
+        return VLLMOpenAI(**options)
 
 
 class OpenAIAzureLLM(BaseLLM):
@@ -99,13 +100,14 @@ class OpenAIAzureLLM(BaseLLM):
 
 class OpenAILLM(BaseLLM):
     def _init_llm(self) -> BaseChatModel:
-        return BaseChatOpenAI(
-            model=self.config.model_name,
-            api_key=self.config.api_key or 'Empty',
-            base_url=self.config.api_base_url,
-            stream_usage=True,
+        options = {
+            "stream_usage": True,
             **self.config.additional_params,
-        )
+            "model": self.config.model_name,
+            "api_key": self.config.api_key or 'Empty',
+            "base_url": self.config.api_base_url,
+        }
+        return BaseChatOpenAI(**options)
 
     def generate(self, prompt: str) -> str:
         return self.llm.invoke(prompt)
