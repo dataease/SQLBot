@@ -4,7 +4,7 @@ from typing import List, Optional, Union, Dict, Any
 
 import orjson
 import sqlparse
-from sqlalchemy import and_, select, update
+from sqlalchemy import Select, and_, select, update
 from sqlalchemy import desc, func
 from sqlalchemy.orm import aliased
 
@@ -17,7 +17,8 @@ from apps.db.constant import DB
 from apps.db.db import exec_sql
 from apps.system.crud.assistant import AssistantOutDs, AssistantOutDsFactory
 from apps.system.schemas.system_schema import AssistantOutDsSchema
-from common.core.deps import CurrentAssistant, SessionDep, CurrentUser, Trans
+from common.core.deps import CurrentAssistant, SessionDep, CurrentUser, Trans, i18n
+from common.error import SingleMessageError
 from common.utils.data_format import DataFormat
 from common.utils.utils import extract_nested_json, SQLBotLogUtil
 
@@ -33,6 +34,24 @@ def get_chat_record_by_id(session: SessionDep, record_id: int):
         record = ChatRecord(id=r.id, question=r.question, chat_id=r.chat_id, datasource=r.datasource,
                             engine_type=r.engine_type, ai_modal_id=r.ai_modal_id, create_by=r.create_by)
     return record
+
+
+def _select_chat_record_for_user(current_user: CurrentUser, chat_record_id: int) -> Select[tuple[ChatRecord]]:
+    return (
+        select(ChatRecord)
+        .join(Chat, Chat.id == ChatRecord.chat_id)
+        .where(
+            ChatRecord.id == chat_record_id,
+            ChatRecord.create_by == current_user.id,
+            Chat.oid.is_not(None),
+            Chat.oid == current_user.oid,
+        )
+    )
+
+
+def get_chat_record_for_user(session: SessionDep, current_user: CurrentUser, chat_record_id: int) -> ChatRecord | None:
+    stmt = _select_chat_record_for_user(current_user, chat_record_id)
+    return session.execute(stmt).scalar_one_or_none()
 
 
 def get_chat(session: SessionDep, chat_id: int) -> Chat:
@@ -251,7 +270,7 @@ def get_chat_chart_config(session: SessionDep, chat_record_id: int):
 
 
 def get_chart_data_with_user(session: SessionDep, current_user: CurrentUser, chat_record_id: int):
-    stmt = select(ChatRecord.data).where(and_(ChatRecord.id == chat_record_id, ChatRecord.create_by == current_user.id))
+    stmt = _select_chat_record_for_user(current_user, chat_record_id).with_only_columns(ChatRecord.data)
     res = session.execute(stmt)
     for row in res:
         try:
@@ -262,9 +281,12 @@ def get_chart_data_with_user(session: SessionDep, current_user: CurrentUser, cha
 
 
 def get_chart_data_with_user_live(session: SessionDep, current_user: CurrentUser, chat_record_id: int, trans: Trans):
-    stmt = select(ChatRecord.datasource, ChatRecord.sql).where(
-        and_(ChatRecord.id == chat_record_id, ChatRecord.create_by == current_user.id))
+    stmt = _select_chat_record_for_user(current_user, chat_record_id).with_only_columns(
+        ChatRecord.datasource, ChatRecord.sql
+    )
     row = session.execute(stmt).first()
+    if row is None:
+        raise SingleMessageError(trans('i18n_permission.permission_resource_limit'))
     return get_chart_data_ds(session, row.datasource, row.sql, trans)
 
 
@@ -301,8 +323,7 @@ def get_chat_chart_data(session: SessionDep, chat_record_id: int):
 
 
 def get_chat_predict_data_with_user(session: SessionDep, current_user: CurrentUser, chat_record_id: int):
-    stmt = select(ChatRecord.predict_data).where(
-        and_(ChatRecord.id == chat_record_id, ChatRecord.create_by == current_user.id))
+    stmt = _select_chat_record_for_user(current_user, chat_record_id).with_only_columns(ChatRecord.predict_data)
     res = session.execute(stmt)
     for row in res:
         try:
@@ -335,7 +356,7 @@ def get_chat_with_records(session: SessionDep, chart_id: int, current_user: Curr
                           current_assistant: CurrentAssistant, with_data: bool = False,
                           trans: Trans = None) -> ChatInfo:
     chat = session.get(Chat, chart_id)
-    if not chat:
+    if chat is None or chat.oid is None or chat.oid != current_user.oid:
         raise Exception(f"Chat with id {chart_id} not found")
     if chat.create_by != current_user.id:
         raise Exception(f"Chat with id {chart_id} not Owned by the current user")
@@ -590,13 +611,10 @@ def get_chat_log_history(session: SessionDep, chat_record_id: int, current_user:
     Returns:
         ChatLogHistory: 包含历史步骤和时间信息的对象
     """
-    # 1. 首先验证ChatRecord存在且属于当前用户
-    chat_record = session.get(ChatRecord, chat_record_id)
-    if not chat_record:
-        raise Exception(f"ChatRecord with id {chat_record_id} not found")
-
-    if chat_record.create_by != current_user.id:
-        raise Exception(f"ChatRecord with id {chat_record_id} not owned by the current user")
+    chat_record = get_chat_record_for_user(session, current_user, chat_record_id)
+    if chat_record is None:
+        trans = i18n(lang=current_user.language)
+        raise SingleMessageError(trans('i18n_permission.permission_resource_limit'))
 
     # 2. 查询与该ChatRecord相关的所有ChatLog记录
     chat_logs = session.query(ChatLog).filter(
