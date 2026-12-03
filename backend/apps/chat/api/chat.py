@@ -22,7 +22,7 @@ from apps.swagger.i18n import PLACEHOLDER_PREFIX
 from apps.system.schemas.permission import SqlbotPermission, require_permissions
 from common.audit.models.log_model import OperationType, OperationModules
 from common.audit.schemas.logger_decorator import LogConfig, system_log
-from common.core.deps import CurrentAssistant, SessionDep, CurrentUser, Trans
+from common.core.deps import CurrentAssistant, SessionDep, CurrentUser, Trans, i18n
 from common.utils.command_utils import parse_quick_command
 from common.utils.data_format import DataFormat
 
@@ -261,6 +261,11 @@ async def question_answer_inner(session: SessionDep, current_user: CurrentUser, 
                                 stream: bool = True,
                                 finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, embedding: bool = False,
                                 return_img: bool = True):
+    chat = session.get(Chat, request_question.chat_id)
+    if chat is None or chat.oid != current_user.oid or chat.create_by != current_user.id:
+        trans = i18n(lang=current_user.language)
+        raise HTTPException(status_code=403, detail=trans('i18n_permission.permission_resource_limit'))
+
     try:
         command, text_before_command, record_id, warning_info = parse_quick_command(request_question.question)
         if command:
