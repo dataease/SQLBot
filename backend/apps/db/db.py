@@ -1225,6 +1225,9 @@ def get_dangerous_functions(ds_type: str) -> set:
     """获取危险函数（通用 + 特定数据源）"""
     functions = COMMON_DANGEROUS_FUNCTIONS.copy()
     ds_key = ds_type.lower() if ds_type else ''
+    # Excel 使用内部 PostgreSQL，Kingbase 使用 PostgreSQL 兼容的文件函数规则。
+    if ds_key in {'excel', 'kingbase'}:
+        ds_key = 'pg'
     if ds_key in DS_SPECIFIC_DANGEROUS_FUNCTIONS:
         functions.update(DS_SPECIFIC_DANGEROUS_FUNCTIONS[ds_key])
     return functions

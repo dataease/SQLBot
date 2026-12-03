@@ -44,8 +44,10 @@ def test_every_dialect_key_is_a_db_type():
     assert not unknown, f"denylist keys that no DB type uses: {sorted(unknown)}"
 
 
-def test_postgres_functions_are_resolved_from_the_pg_type():
-    functions = get_dangerous_functions(DB.pg.type)
+@pytest.mark.parametrize("db", [DB.pg, DB.excel, DB.kingbase])
+def test_postgres_functions_are_resolved_from_pg_backed_types(db):
+    functions = get_dangerous_functions(db.type)
+    assert PG_FILE_FUNCTIONS <= get_dangerous_functions(db.type.upper())
     assert PG_FILE_FUNCTIONS <= functions
     assert COMMON_DANGEROUS_FUNCTIONS <= functions
 
@@ -62,8 +64,9 @@ def test_postgres_functions_are_resolved_from_the_pg_type():
         "SELECT lo_export(1, '/tmp/out')",
     ],
 )
-def test_postgres_file_functions_are_rejected(sql):
-    is_safe, reason = check_sql_read(sql, _ds(DB.pg))
+@pytest.mark.parametrize("db", [DB.pg, DB.excel, DB.kingbase])
+def test_postgres_file_functions_are_rejected(sql, db):
+    is_safe, reason = check_sql_read(sql, _ds(db))
     assert not is_safe
     assert "dangerous function" in reason
 
@@ -84,8 +87,9 @@ def test_postgres_write_statements_are_rejected(sql):
     assert not is_safe
 
 
-def test_ordinary_postgres_select_is_still_allowed():
-    is_safe, reason = check_sql_read("SELECT id, name FROM users", _ds(DB.pg))
+@pytest.mark.parametrize("db", [DB.pg, DB.excel, DB.kingbase])
+def test_ordinary_postgres_select_is_still_allowed(db):
+    is_safe, reason = check_sql_read("SELECT id, name FROM users", _ds(db))
     assert is_safe, reason
 
 
