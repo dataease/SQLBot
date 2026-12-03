@@ -1,0 +1,232 @@
+"""Offline authorization checks with real question routes and SQLite storage."""
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+import sqlbot_xpack  # noqa: F401 -- initialize the released wheel before app routers
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import Integer, MetaData
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, create_engine, select
+from starlette.exceptions import HTTPException
+
+from apps.chat.api import chat as chat_api
+from apps.chat.models.chat_model import Chat, ChatRecord
+from apps.mcp import mcp
+from apps.system.models.system_model import UserWsModel, WorkspaceModel
+from apps.system.schemas.permission import RequestContextMiddleware
+from common.core.db import get_session
+from common.core.response_middleware import exception_handler
+
+OWNER = 10
+MEMBER = 11
+WORKSPACE_ADMIN = 12
+SYSTEM_ADMIN = 1
+WORKSPACE = 100
+OTHER_WORKSPACE = 200
+CHAT = 1000
+OTHER_CHAT = 2000
+ORIGINAL_RECORD = 3000
+ACCESS_DENIED = "Access denied or resource not found!"
+
+
+@pytest.fixture
+def question_app(monkeypatch):
+    database = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    for model in (Chat, WorkspaceModel, UserWsModel):
+        model.__table__.create(database)
+    # SQLite only auto-generates primary keys declared as INTEGER. Keep the
+    # SQLModel mapping intact and adapt only the temporary table's DDL.
+    record_table = ChatRecord.__table__.to_metadata(MetaData())
+    record_table.c.id.type = Integer()
+    record_table.create(database)
+    with Session(database) as session:
+        session.add_all(
+            [
+                WorkspaceModel(id=WORKSPACE, name="Primary"),
+                WorkspaceModel(id=OTHER_WORKSPACE, name="Secondary"),
+                UserWsModel(uid=OWNER, oid=WORKSPACE),
+                UserWsModel(uid=OWNER, oid=OTHER_WORKSPACE),
+                UserWsModel(uid=MEMBER, oid=WORKSPACE),
+                UserWsModel(uid=WORKSPACE_ADMIN, oid=WORKSPACE, weight=1),
+                Chat(id=CHAT, oid=WORKSPACE, create_by=OWNER, engine_type="test"),
+                Chat(
+                    id=OTHER_CHAT,
+                    oid=OTHER_WORKSPACE,
+                    create_by=OWNER,
+                    engine_type="test",
+                ),
+                ChatRecord(
+                    id=ORIGINAL_RECORD,
+                    chat_id=CHAT,
+                    create_by=OWNER,
+                    first_chat=False,
+                    question="original question",
+                ),
+            ]
+        )
+        session.commit()
+
+    def identity(user_id):
+        return SimpleNamespace(
+            id=user_id,
+            oid=WORKSPACE,
+            language="en",
+            isAdmin=user_id == SYSTEM_ADMIN,
+            weight=int(user_id == WORKSPACE_ADMIN),
+        )
+
+    # Isolate credentials and the provider/task boundary. Keep real workspace
+    # lookups, routing, command handling and LLMService.init_record persistence.
+    monkeypatch.setattr(mcp, "get_user", lambda _session, token: identity(int(token)))
+    monkeypatch.setattr("apps.system.schemas.permission.engine", database)
+
+    async def create_service(_session, user, question, _assistant, **_kwargs):
+        service = object.__new__(chat_api.LLMService)
+        service.current_user = user
+        service.chat_question = question
+        return service
+
+    def run_task(service, *, stream, **_kwargs):
+        service.test_stream = stream
+
+    def await_result(service):
+        result = {"success": True}
+        yield f"data:{json.dumps(result)}\n\n" if service.test_stream else result
+
+    create = AsyncMock(side_effect=create_service)
+    monkeypatch.setattr(chat_api.LLMService, "create", create)
+    monkeypatch.setattr(chat_api.LLMService, "run_task_async", run_task)
+    monkeypatch.setattr(chat_api.LLMService, "await_result", await_result)
+
+    app = FastAPI()
+    app.include_router(chat_api.router, prefix="/api/v1")
+    app.include_router(mcp.router, prefix="/api/v1")
+    app.add_middleware(RequestContextMiddleware)
+    app.add_exception_handler(HTTPException, exception_handler.http_exception_handler)
+    app.add_exception_handler(Exception, exception_handler.global_exception_handler)
+
+    @app.middleware("http")
+    async def identify(request, call_next):
+        request.state.current_user = identity(int(request.headers["test-user"]))
+        return await call_next(request)
+
+    def sessions():
+        with Session(database) as session:
+            yield session
+            session.commit()
+
+    app.dependency_overrides[get_session] = sessions
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client, database, create
+    finally:
+        database.dispose()
+
+
+def ask(client, entrypoint, user_id, chat_id, question):
+    payload = {"chat_id": chat_id, "question": question}
+    if entrypoint == "mcp/mcp_question":
+        payload.update(token=str(user_id), lang="en", stream=False, return_img=False)
+    return client.post(
+        f"/api/v1/{entrypoint}", json=payload, headers={"test-user": str(user_id)}
+    )
+
+
+def records(database):
+    with Session(database) as session:
+        return session.exec(select(ChatRecord).order_by(ChatRecord.id)).all()
+
+
+@pytest.mark.parametrize("entrypoint", ["chat/question", "mcp/mcp_question"])
+@pytest.mark.parametrize(
+    ("user_id", "question"),
+    [
+        (MEMBER, "test question"),
+        (MEMBER, "/regenerate"),
+        (WORKSPACE_ADMIN, "test question"),
+        (SYSTEM_ADMIN, "test question"),
+    ],
+)
+def test_non_owner_is_denied_before_processing(
+    question_app, monkeypatch, entrypoint, user_id, question
+):
+    client, database, create = question_app
+    parse = Mock(side_effect=AssertionError("Unauthorized questions must stop here"))
+    monkeypatch.setattr(chat_api, "parse_quick_command", parse)
+
+    response = ask(client, entrypoint, user_id, CHAT, question)
+
+    assert response.status_code == 403, response.text
+    assert response.json() == ACCESS_DENIED
+    parse.assert_not_called()
+    create.assert_not_called()
+    assert [(record.id, record.question) for record in records(database)] == [
+        (ORIGINAL_RECORD, "original question")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "user_id", "expected_error"),
+    [
+        ("chat/question", OWNER, ACCESS_DENIED),
+        (
+            "mcp/mcp_question",
+            MEMBER,
+            "The current user is not in the selected workspace",
+        ),
+    ],
+)
+def test_existing_workspace_checks_still_reject(
+    question_app, monkeypatch, entrypoint, user_id, expected_error
+):
+    client, database, create = question_app
+    parse = Mock(side_effect=AssertionError("Unauthorized questions must stop here"))
+    monkeypatch.setattr(chat_api, "parse_quick_command", parse)
+
+    response = ask(client, entrypoint, user_id, OTHER_CHAT, "test question")
+
+    assert response.is_error, response.text
+    assert response.json() == expected_error
+    parse.assert_not_called()
+    create.assert_not_called()
+    assert [record.id for record in records(database)] == [ORIGINAL_RECORD]
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "chat_id", "question", "expected_question", "regenerated_id"),
+    [
+        ("chat/question", CHAT, "follow-up", "follow-up", None),
+        ("chat/question", CHAT, "/regenerate", "original question", ORIGINAL_RECORD),
+        ("mcp/mcp_question", CHAT, "follow-up", "follow-up", None),
+        ("mcp/mcp_question", OTHER_CHAT, "follow-up", "follow-up", None),
+    ],
+)
+def test_owner_can_continue_question_flow(
+    question_app, entrypoint, chat_id, question, expected_question, regenerated_id
+):
+    client, database, create = question_app
+
+    response = ask(client, entrypoint, OWNER, chat_id, question)
+
+    assert response.status_code == 200, response.text
+    if entrypoint == "chat/question":
+        assert json.loads(response.text.removeprefix("data:")) == {"success": True}
+    else:
+        assert response.json() == {"success": True}
+    create.assert_awaited_once()
+    assert create.call_args.args[1].oid == (
+        OTHER_WORKSPACE if chat_id == OTHER_CHAT else WORKSPACE
+    )
+    _, record = records(database)
+    assert (record.chat_id, record.create_by, record.question) == (
+        chat_id,
+        OWNER,
+        expected_question,
+    )
+    assert record.regenerate_record_id == regenerated_id
