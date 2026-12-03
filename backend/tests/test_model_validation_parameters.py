@@ -304,3 +304,40 @@ def test_openai_stream_usage_reaches_provider_request(asynchronous, stream_usage
     assert "".join(chunk.content for chunk in chunks) == "ok"
     usage = [chunk.usage_metadata for chunk in chunks if chunk.usage_metadata]
     assert [item["total_tokens"] for item in usage] == ([3] if stream_usage else [])
+
+
+@pytest.mark.parametrize("stream_usage", [None, True, False])
+def test_azure_defaults_stream_usage_without_overriding_configuration(stream_usage):
+    provider = Mock()
+    namespace = {
+        "ABC": ABC,
+        "abstractmethod": abstractmethod,
+        "BaseChatModel": object,
+        "BaseModel": BaseModel,
+        "Optional": Optional,
+        "Dict": dict,
+        "Any": Any,
+        "AzureChatOpenAI": provider,
+    }
+    for name in ("LLMConfig", "BaseLLM", "OpenAIAzureLLM"):
+        load_symbol("apps/ai_model/model_factory.py", name, namespace)
+    params = {"api_version": "2024-06-01", "deployment_name": "gpt-4o"}
+    if stream_usage is not None:
+        params["stream_usage"] = stream_usage
+
+    namespace["OpenAIAzureLLM"](
+        namespace["LLMConfig"](
+            model_type="azure",
+            model_name="gpt-4o",
+            api_key="test-key",
+            api_base_url="https://example.openai.azure.com",
+            additional_params=params,
+        )
+    )
+
+    provider.assert_called_once()
+    kwargs = provider.call_args.kwargs
+    assert kwargs["streaming"] is True
+    assert kwargs["api_version"] == "2024-06-01"
+    assert kwargs["deployment_name"] == "gpt-4o"
+    assert kwargs["stream_usage"] is (True if stream_usage is None else stream_usage)
