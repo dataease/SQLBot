@@ -101,11 +101,11 @@ class OpenAIAzureLLM(BaseLLM):
 class OpenAILLM(BaseLLM):
     def _init_llm(self) -> BaseChatModel:
         options = {
+            "stream_usage": True,
             **self.config.additional_params,
             "model": self.config.model_name,
             "api_key": self.config.api_key or 'Empty',
             "base_url": self.config.api_base_url,
-            "stream_usage": True,
         }
         return BaseChatOpenAI(**options)
 

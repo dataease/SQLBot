@@ -113,7 +113,6 @@ class BaseChatOpenAI(ChatOpenAI):
         return self.usage_metadata
 
     def _stream(self, *args: Any, **kwargs: Any) -> Iterator[ChatGenerationChunk]:
-        kwargs['stream_usage'] = True
         for chunk in super()._stream(*args, **kwargs):
             if chunk.message.usage_metadata is not None:
                 self.usage_metadata = chunk.message.usage_metadata

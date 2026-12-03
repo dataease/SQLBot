@@ -225,7 +225,7 @@ class TestModelFactoryConfig(unittest.TestCase):
 
     def test_openai_llm_passes_base_url(self):
         """OpenAILLM should pass base_url to BaseChatOpenAI."""
-        self.assertIn("base_url=self.config.api_base_url", self.factory_content)
+        self.assertIn('"base_url": self.config.api_base_url', self.factory_content)
 
 
 if __name__ == "__main__":
