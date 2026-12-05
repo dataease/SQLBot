@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 import sqlbot_xpack  # noqa: F401  # Initialize the published wheel before app imports.
 from pydantic import ValidationError
+from sqlglot.errors import OptimizeError
 
 from apps.chat.models.chat_model import ChatFinishStep
 from apps.chat.task import llm
@@ -74,6 +75,11 @@ def run(task, sql, reported_tables=None):
     [
         "SELECT id FROM sales",
         "WITH totals AS (SELECT id FROM sales) SELECT * FROM totals",
+        "WITH a AS (SELECT id FROM sales), b AS (SELECT id FROM a) SELECT * FROM b",
+        "SELECT * FROM (WITH totals AS (SELECT id FROM sales) SELECT * FROM totals) t",
+        "WITH t AS (SELECT id FROM sales) SELECT * FROM sales WHERE id IN (SELECT id FROM t)",
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) "
+        "SELECT * FROM n JOIN sales ON true",
     ],
 )
 def test_default_allows_known_tables_and_cte_aliases(task, sql):
@@ -90,6 +96,22 @@ def test_default_allows_known_tables_and_cte_aliases(task, sql):
         ("SELECT * FROM secret_payroll", "unauthorized tables: secret_payroll"),
         (
             "SELECT id FROM sales UNION ALL SELECT id FROM secret_payroll",
+            "unauthorized tables: secret_payroll",
+        ),
+        # A CTE must not hide a real table with the same name (#1543).
+        (
+            "WITH secret_payroll AS (SELECT 1) "
+            "SELECT * FROM public.secret_payroll JOIN sales ON true",
+            "unauthorized tables: secret_payroll",
+        ),
+        (
+            "SELECT * FROM (WITH secret_payroll AS (SELECT 1) SELECT * FROM secret_payroll) t "
+            "CROSS JOIN secret_payroll JOIN sales ON true",
+            "unauthorized tables: secret_payroll",
+        ),
+        (
+            "WITH secret_payroll AS (SELECT * FROM secret_payroll) "
+            "SELECT * FROM secret_payroll JOIN sales ON true",
             "unauthorized tables: secret_payroll",
         ),
     ],
@@ -116,6 +138,18 @@ def test_missing_tables_are_rejected_even_when_whitelist_check_is_skipped(
     assert "unable to extract table names" in result["message"]
     task.save_error.assert_called_once()
     task.generate_filter.assert_not_called()
+    task.check_save_sql.assert_not_called()
+    task.execute_sql.assert_not_called()
+
+
+def test_extraction_error_does_not_return_partial_tables(task, monkeypatch):
+    # The second statement fails after the first one has already been collected.
+    traverse = Mock(side_effect=[[], OptimizeError("scope error")])
+    monkeypatch.setattr(llm, "traverse_scope", traverse)
+    result = run(task, "SELECT id FROM sales; SELECT id FROM secret_payroll")
+    assert result["success"] is False
+    assert "unable to extract table names" in result["message"]
+    assert traverse.call_count == 2
     task.check_save_sql.assert_not_called()
     task.execute_sql.assert_not_called()
 
