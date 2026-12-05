@@ -1296,14 +1296,22 @@ def check_sql_read(sql: str, ds: CoreDatasource | AssistantOutDsSchema) -> tuple
         write_types = (
             exp.Insert, exp.Update, exp.Delete,
             exp.Create, exp.Drop, exp.Alter,
-            exp.Merge, exp.Copy
+            exp.Merge, exp.Copy, exp.TruncateTable,
+            exp.Set, exp.Grant, exp.Revoke, exp.Into
         )
 
         for stmt in statements:
             if stmt is None:
                 continue
-            if isinstance(stmt, write_types):
-                return False, f"SQL contains write operation: {type(stmt).__name__}"
+            # 递归检查，CTE 中的写操作和 SELECT ... INTO 也会被拦截
+            write_node = stmt.find(*write_types)
+            if write_node is not None:
+                return False, f"SQL contains write operation: {type(write_node).__name__}"
+            # sqlglot 无法解析的语句会退化为 Command（如 CALL），按其关键字检查
+            if isinstance(stmt, exp.Command):
+                command = str(stmt.this).upper()
+                if command not in allowed_read_commands:
+                    return False, f"SQL command '{command}' is not allowed"
 
         if first_keyword not in allowed_read_commands:
             return False, f"SQL command '{first_keyword}' is not allowed. Only SELECT and WITH are permitted"
