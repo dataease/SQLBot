@@ -1,5 +1,7 @@
 # Author: Junjun
 # Date: 2025/8/20
+import re
+
 from apps.datasource.models.datasource import CoreDatasource, DatasourceConf
 from common.utils.utils import equals_ignore_case
 
@@ -102,7 +104,12 @@ def get_table_sql(ds: CoreDatasource, conf: DatasourceConf, db_version: str = ''
                 ORDER BY t.TABLE_NAME
                 """, conf.dbSchema
     elif equals_ignore_case(ds.type, "ck"):
-        version = int(db_version.split('.')[0])
+        # get_version() returns '' whenever the version query fails (no
+        # permission, timeout), and some forks prefix the string, so parse the
+        # leading number and fall back to the pre-22 query instead of raising:
+        # '' as comment is valid on every version, and the failure used to abort
+        # the whole table listing.
+        version = leading_version(db_version)
         if version < 22:
             return """
                     SELECT name, '' as comment
@@ -321,3 +328,8 @@ def get_field_sql(ds: CoreDatasource, conf: DatasourceConf, table_name: str = No
     elif equals_ignore_case(ds.type, "hive", "impala"):
         sql1 = f"DESCRIBE {table_name}"
         return sql1, None, None
+
+
+def leading_version(value) -> int:
+    match = re.match(r"\s*(\d+)", "" if value is None else str(value))
+    return int(match.group(1)) if match else 0
