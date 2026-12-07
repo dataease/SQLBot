@@ -715,7 +715,7 @@ async def import_to_db(session: SessionDep, trans: Trans, import_req: ImportRequ
                 output = StringIO()
                 df.to_csv(output, sep='\t', header=False, index=False, na_rep='\\N')
 
-                query = sql.SQL("COPY {} FROM STDIN WITH CSV DELIMITER E'\t'").format(
+                query = sql.SQL("COPY {} FROM STDIN WITH CSV DELIMITER E'\t' NULL '\\N'").format(
                     sql.Identifier(table_name)
                 )
                 cursor.copy_expert(sql=query.as_string(cursor.connection), file=output)
