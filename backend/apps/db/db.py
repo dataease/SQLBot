@@ -299,10 +299,12 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
         return KerberosPool(conf.model_dump()) if use_pool else KerberosConnection(conf.model_dump())
     extra_config_dict = get_extra_config(conf)
 
+    pool_size = conf.poolSize if conf.poolSize else 5
     pool_config = {
-        'maxconnections': conf.poolSize if conf.poolSize else 5,
-        'mincached': 5,
-        'maxcached': 10,
+        'maxconnections': pool_size,
+        # DBUtils raises maxconnections to mincached/maxcached if they are larger
+        'mincached': min(5, pool_size),
+        'maxcached': min(10, pool_size),
         'blocking': True,
         'maxusage': 100,
         'ping': 1,
