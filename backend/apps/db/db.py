@@ -38,7 +38,6 @@ from sqlglot import expressions as exp
 from pyhive import hive
 from apps.db.driver_pool import CheckedDriver
 from apps.db.hs2_pool import connect as connect_hs2
-from apps.db.hs2_pool import connect as connect_hs2
 from sqlalchemy.pool import NullPool
 from dbutils.pooled_db import PooledDB
 
