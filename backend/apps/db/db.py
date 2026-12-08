@@ -36,6 +36,7 @@ from common.core.config import settings
 import sqlglot
 from sqlglot import expressions as exp
 from pyhive import hive
+from apps.db.hs2_pool import connect as connect_hs2
 from sqlalchemy.pool import NullPool
 from dbutils.pooled_db import PooledDB
 
@@ -380,7 +381,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
                                 **conn_conf)
         else:
             conn = PooledDB(
-                creator=hive,
+                creator=connect_hs2,
                 host=conf.host,
                 port=conf.port,
                 username=conf.username,
