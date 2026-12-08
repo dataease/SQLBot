@@ -36,6 +36,8 @@ from common.core.config import settings
 import sqlglot
 from sqlglot import expressions as exp
 from pyhive import hive
+from apps.db.driver_pool import CheckedDriver
+from apps.db.hs2_pool import connect as connect_hs2
 from apps.db.hs2_pool import connect as connect_hs2
 from sqlalchemy.pool import NullPool
 from dbutils.pooled_db import PooledDB
@@ -312,7 +314,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
                                     port=conf.port, **conn_conf)
         else:
             conn = PooledDB(
-                creator=dmPython,
+                creator=CheckedDriver(dmPython, "SELECT 1 FROM DUAL"),
                 user=conf.username,
                 password=conf.password,
                 server=conf.host,
@@ -347,7 +349,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
                                               timeout=conf.timeout, **conn_conf)
         else:
             conn = PooledDB(
-                creator=redshift_connector,
+                creator=CheckedDriver(redshift_connector),
                 host=conf.host,
                 port=conf.port,
                 database=conf.database,
@@ -364,7 +366,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
                                     **conn_conf)
         else:
             conn = PooledDB(
-                creator=psycopg2,
+                creator=CheckedDriver(psycopg2),
                 host=conf.host,
                 port=conf.port,
                 database=conf.database,
