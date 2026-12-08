@@ -103,7 +103,7 @@ def get_extra_config(conf: DatasourceConf):
     if conf.extraJdbc:
         config_arr = conf.extraJdbc.split("&")
         for config in config_arr:
-            kv = config.split("=")
+            kv = config.split("=", 1)
             if len(kv) == 2 and kv[0] and kv[1]:
                 config_dict[kv[0]] = kv[1]
             else:
@@ -1328,7 +1328,7 @@ def checkParams(extraParams: str, illegalParams: List[str]):
     kvs = extraParams.split('&')
     for kv in kvs:
         if kv and '=' in kv:
-            k, v = kv.split('=')
+            k, v = kv.split('=', 1)
             if k in illegalParams:
                 raise HTTPException(status_code=500, detail=f'Illegal Parameter: {k}')
 
