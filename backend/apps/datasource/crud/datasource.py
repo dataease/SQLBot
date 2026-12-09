@@ -1,4 +1,3 @@
-from apps.datasource.utils.excel_scope import excel_table_names
 import datetime
 import json
 import re
@@ -61,16 +60,6 @@ def validate_excel_sheet_names(configuration: dict) -> list[str]:
             raise DatasourceConfigurationError("Invalid Excel table name")
         names.append(name)
     return names
-
-
-def validate_excel_tables(ds: CoreDatasource, tables: List[CoreTable]):
-    """Validate the actual registration list before metadata reads or writes."""
-    if ds.type != "excel":
-        return
-    allowed = excel_table_names(ds)
-    requested = [table.table_name for table in tables]
-    if len(requested) != len(set(requested)) or any(name not in allowed for name in requested):
-        raise DatasourceConfigurationError("Invalid Excel table name")
 
 
 def seal_browser_configuration(configuration: str, previous: str | None = None) -> str:
@@ -149,7 +138,6 @@ async def create_ds(session: SessionDep, trans: Trans, user: CurrentUser, create
     ds.status = "Success"
     ds.type_name = DB.get_db(ds.type).db_name
     ds.configuration = seal_browser_configuration(ds.configuration)
-    validate_excel_tables(ds, create_ds.tables)
     record = CoreDatasource(**ds.model_dump())
     session.add(record)
     session.flush()
@@ -189,11 +177,9 @@ def update_ds(session: SessionDep, trans: Trans, user: CurrentUser, ds: CoreData
     elif "type" in ds.model_fields_set and ds.type != record.type:
         raise DatasourceConfigurationError("Changing datasource type requires a new configuration")
     invalidate_metadata(session, record.id)
-    update_data = ds.model_dump(exclude_unset=True, exclude={"embedding", "id", "oid", "create_by"})
+    update_data = ds.model_dump(exclude_unset=True, exclude={"embedding", "id", "oid"})
     for field, value in update_data.items():
         setattr(record, field, value)
-    if record.type == "excel":
-        excel_table_names(record)
     session.add(record)
     session.commit()
 
@@ -218,7 +204,7 @@ async def delete_ds(session: SessionDep, id: int):
     term = session.exec(select(CoreDatasource).where(CoreDatasource.id == id)).first()
     if term.type == "excel":
         # drop all tables for current datasource
-        names = excel_table_names(term)
+        names = validate_excel_sheet_names(json.loads(aes_decrypt(term.configuration)))
         engine = get_engine_conn()
         with engine.connect() as conn:
             for name in names:
@@ -294,7 +280,6 @@ def sync_single_fields(session: SessionDep, trans: Trans, ds_id: int, id: int):
 
 
 def sync_table(session: SessionDep, ds: CoreDatasource, tables: List[CoreTable]):
-    validate_excel_tables(ds, tables)
     invalidate_metadata(session, ds.id, [t.id for t in get_tables_by_ds_id(session, ds.id)])
     id_list = []
     for item in tables:
