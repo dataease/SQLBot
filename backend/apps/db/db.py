@@ -105,6 +105,9 @@ def get_extra_config(conf: DatasourceConf):
         for config in config_arr:
             kv = config.split("=")
             if len(kv) == 2 and kv[0] and kv[1]:
+                # Never allow driver options to enable server-requested local file reads.
+                if kv[0] == "local_infile":
+                    raise HTTPException(status_code=500, detail=f'Illegal Parameter: {kv[0]}')
                 config_dict[kv[0]] = kv[1]
             else:
                 raise Exception(f'param: {config} is error')
