@@ -103,7 +103,7 @@ def get_extra_config(conf: DatasourceConf):
     if conf.extraJdbc:
         config_arr = conf.extraJdbc.split("&")
         for config in config_arr:
-            kv = config.split("=")
+            kv = config.split("=", 1)
             if len(kv) == 2 and kv[0] and kv[1]:
                 # Never allow driver options to enable server-requested local file reads.
                 if urllib.parse.unquote_plus(kv[0]).lower() in {"local_infile", "read_default_file", "read_default_group"}:
