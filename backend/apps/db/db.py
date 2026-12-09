@@ -1,3 +1,4 @@
+from apps.datasource.utils.excel_scope import excel_table_names, validate_excel_sql
 import base64
 import hashlib
 import json
@@ -667,6 +668,8 @@ def get_tables(ds: CoreDatasource):
 
 
 def get_fields(ds: CoreDatasource, table_name: str = None):
+    if equals_ignore_case(ds.type, "excel") and table_name not in excel_table_names(ds):
+        raise ValueError("Invalid Excel table")
     conf = DatasourceConf(**json.loads(aes_decrypt(ds.configuration))) if not equals_ignore_case(ds.type,
                                                                                                  "excel") else get_engine_config()
     db = DB.get_db(ds.type)
@@ -919,6 +922,8 @@ def convert_mssql_value(value, col_idx, string_col_idx_set, is_mssql):
 
 
 def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=False):
+    if equals_ignore_case(ds.type, "excel"):
+        validate_excel_sql(ds, sql)
     while sql.endswith(';'):
         sql = sql[:-1]
     # check execute sql only contain read operations

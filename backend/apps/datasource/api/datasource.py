@@ -1,3 +1,4 @@
+from apps.datasource.utils.excel_scope import issue_excel_receipt
 from apps.datasource.crud.embedding_state import invalidate_metadata
 from common.utils.embedding_threads import run_save_table_embeddings, run_save_ds_embeddings
 import asyncio
@@ -662,7 +663,7 @@ async def parse_excel(trans: Trans, file: UploadFile = File(..., description=f"{
 
 @router.post("/importToDb", response_model=None, summary=f"{PLACEHOLDER_PREFIX}ds_import_to_db")
 @require_permissions(permission=SqlbotPermission(role=['ws_admin']))
-async def import_to_db(session: SessionDep, trans: Trans, import_req: ImportRequest):
+async def import_to_db(session: SessionDep, trans: Trans, current_user: CurrentUser, import_req: ImportRequest):
     # filePath comes from the client; it must resolve to a file inside the
     # upload directory to prevent path traversal (CWE-22).
     base_dir = os.path.realpath(path)
@@ -723,6 +724,7 @@ async def import_to_db(session: SessionDep, trans: Trans, import_req: ImportRequ
                 results.append({
                     "sheetName": sheet_name,
                     "tableName": table_name,
+                    "importReceipt": issue_excel_receipt(table_name, current_user.id, current_user.oid),
                     "tableComment": "",
                     "rows": len(df)
                 })
