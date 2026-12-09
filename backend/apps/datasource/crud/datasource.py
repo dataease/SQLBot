@@ -399,10 +399,16 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     # check_status(session, ds, True)
 
     # ignore data's fields param, query fields from database
-    if not data.table.id:
+    if ds is None or not data.table.id:
         return {"fields": [], "data": [], "sql": ''}
 
-    fields = session.query(CoreField).filter(CoreField.table_id == data.table.id).order_by(
+    table = session.query(CoreTable).filter(
+        CoreTable.id == data.table.id, CoreTable.ds_id == id).first()
+    if table is None:
+        return {"fields": [], "data": [], "sql": ''}
+
+    fields = session.query(CoreField).filter(
+        CoreField.table_id == table.id, CoreField.ds_id == id).order_by(
         CoreField.field_index.asc()).all()
 
     if fields is None or len(fields) == 0:
@@ -413,13 +419,13 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     if is_normal_user(current_user):
         # column is checked, and, column permission for data.fields
         contain_rules = session.query(DsRules).all()
-        f_list = get_column_permission_fields(session=session, current_user=current_user, table=data.table,
+        f_list = get_column_permission_fields(session=session, current_user=current_user, table=table,
                                               fields=f_list, contain_rules=contain_rules)
 
         # row permission tree
         where_str = ''
         filter_mapping = get_row_permission_filters(session=session, current_user=current_user, ds=ds, tables=None,
-                                                    single_table=data.table)
+                                                    single_table=table)
         if filter_mapping:
             mapping_dict = filter_mapping[0]
             where_str = mapping_dict.get('filter')
@@ -429,7 +435,6 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     if fields is None or len(fields) == 0:
         return {"fields": [], "data": [], "sql": ''}
 
-    table = session.query(CoreTable).filter(CoreTable.id == data.table.id).first()
     conf = DatasourceConf(**json.loads(aes_decrypt(ds.configuration))) if ds.type != "excel" else get_engine_config()
     sql: str = ""
     if ds.type == "mysql" or ds.type == "doris" or ds.type == "starrocks" or ds.type == "hive" or ds.type == "impala":
@@ -470,11 +475,12 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     return exec_sql(ds, sql, True)
 
 
-def fieldEnum(session: SessionDep, id: int):
-    field = session.query(CoreField).filter(CoreField.id == id).first()
+def fieldEnum(session: SessionDep, ds_id: int, id: int):
+    # Bind every link to the datasource authorized by the route decorator.
+    field = session.query(CoreField).filter(CoreField.id == id, CoreField.ds_id == ds_id).first()
     if field is None:
         return []
-    table = session.query(CoreTable).filter(CoreTable.id == field.table_id).first()
+    table = session.query(CoreTable).filter(CoreTable.id == field.table_id, CoreTable.ds_id == ds_id).first()
     if table is None:
         return []
     ds = session.query(CoreDatasource).filter(CoreDatasource.id == table.ds_id).first()
