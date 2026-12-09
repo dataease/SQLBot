@@ -1,6 +1,7 @@
 """Regression coverage for extra datasource parameters whose value contains '='."""
 
 import ast
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ def functions():
         "DatasourceConf": DatasourceConf,
         "HTTPException": HTTPException,
         "List": list,
+        "urllib": urllib,
     }
     exec(
         compile(ast.Module(body=selected, type_ignores=[]), str(SOURCE), "exec"),
