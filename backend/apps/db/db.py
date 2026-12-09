@@ -62,7 +62,7 @@ def get_uri(ds: CoreDatasource) -> str:
 def get_uri_from_config(type: str, conf: DatasourceConf) -> str:
     db_url: str
     if equals_ignore_case(type, "mysql"):
-        checkParams(conf.extraJdbc, DB.mysql.illegalParams)
+        checkParams(conf.extraJdbc, ["local_infile", "read_default_file", "read_default_group"])
         if conf.extraJdbc is not None and conf.extraJdbc != '':
             db_url = f"mysql+pymysql://{urllib.parse.quote(conf.username)}:{urllib.parse.quote(conf.password)}@{conf.host}:{conf.port}/{conf.database}?{conf.extraJdbc}"
         else:
@@ -106,7 +106,7 @@ def get_extra_config(conf: DatasourceConf):
             kv = config.split("=")
             if len(kv) == 2 and kv[0] and kv[1]:
                 # Never allow driver options to enable server-requested local file reads.
-                if kv[0] == "local_infile":
+                if urllib.parse.unquote_plus(kv[0]).lower() in {"local_infile", "read_default_file", "read_default_group"}:
                     raise HTTPException(status_code=500, detail=f'Illegal Parameter: {kv[0]}')
                 config_dict[kv[0]] = kv[1]
             else:
@@ -269,7 +269,7 @@ def get_engine(ds: CoreDatasource, timeout: int = 0, use_pool: bool = False) -> 
         engine = create_engine(get_uri(ds), connect_args={"tcp_connect_timeout": conf.timeout}, **db_config)
     elif equals_ignore_case(ds.type, 'mysql'):  # mysql
         ssl_mode = {"require": True} if conf.ssl else None
-        engine = create_engine(get_uri(ds), connect_args={"connect_timeout": conf.timeout, "ssl": ssl_mode},
+        engine = create_engine(get_uri(ds), connect_args={"connect_timeout": conf.timeout, "ssl": ssl_mode, "local_infile": False},
                                **db_config)
     else:  # ck
         engine = create_engine(get_uri(ds), connect_args={"connect_timeout": conf.timeout}, **db_config)
@@ -325,7 +325,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
             )
     elif equals_ignore_case(ds.type, 'doris', 'starrocks'):
         ssl_args = {'ssl': {'ssl_mode': 'REQUIRE'}} if conf.ssl else {}
-        args = conn_conf | ssl_args
+        args = conn_conf | ssl_args | {"local_infile": False}
         if not use_pool:
             conn = pymysql.connect(user=conf.username, passwd=conf.password, host=conf.host,
                                    port=conf.port, db=conf.database, connect_timeout=conf.timeout,
@@ -449,7 +449,7 @@ def check_connection(trans: Optional[Trans], ds: CoreDatasource | AssistantOutDs
             ssl_args = {'ssl': {'ssl_mode': 'REQUIRE'}} if conf.ssl else {}
             with pymysql.connect(user=conf.username, passwd=conf.password, host=conf.host,
                                  port=conf.port, db=conf.database, connect_timeout=10,
-                                 read_timeout=10, **extra_config_dict, **ssl_args) as conn, conn.cursor() as cursor:
+                                 read_timeout=10, **(extra_config_dict | ssl_args | {"local_infile": False})) as conn, conn.cursor() as cursor:
                 try:
                     cursor.execute('select 1')
                     SQLBotLogUtil.info("success")
@@ -1328,11 +1328,11 @@ def check_sql_read(sql: str, ds: CoreDatasource | AssistantOutDsSchema) -> tuple
 
 
 def checkParams(extraParams: str, illegalParams: List[str]):
-    kvs = extraParams.split('&')
+    kvs = (extraParams or '').split('&')
     for kv in kvs:
         if kv and '=' in kv:
-            k, v = kv.split('=')
-            if k in illegalParams:
+            k, v = kv.split('=', 1)
+            if urllib.parse.unquote_plus(k).lower() in illegalParams:
                 raise HTTPException(status_code=500, detail=f'Illegal Parameter: {k}')
 
 
