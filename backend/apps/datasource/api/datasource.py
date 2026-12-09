@@ -325,7 +325,7 @@ async def preview_data(session: SessionDep, trans: Trans, current_user: CurrentU
 @require_permissions(permission=SqlbotPermission(type='ds', keyExpression="ds_id"))
 async def field_enum(session: SessionDep, ds_id: int, id: int):
     def inner():
-        return fieldEnum(session, id)
+        return fieldEnum(session, ds_id, id)
 
     return await asyncio.to_thread(inner)
 

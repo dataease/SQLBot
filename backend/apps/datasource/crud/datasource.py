@@ -470,11 +470,12 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     return exec_sql(ds, sql, True)
 
 
-def fieldEnum(session: SessionDep, id: int):
-    field = session.query(CoreField).filter(CoreField.id == id).first()
+def fieldEnum(session: SessionDep, ds_id: int, id: int):
+    # Bind every link to the datasource authorized by the route decorator.
+    field = session.query(CoreField).filter(CoreField.id == id, CoreField.ds_id == ds_id).first()
     if field is None:
         return []
-    table = session.query(CoreTable).filter(CoreTable.id == field.table_id).first()
+    table = session.query(CoreTable).filter(CoreTable.id == field.table_id, CoreTable.ds_id == ds_id).first()
     if table is None:
         return []
     ds = session.query(CoreDatasource).filter(CoreDatasource.id == table.ds_id).first()
