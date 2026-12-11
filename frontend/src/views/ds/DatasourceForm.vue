@@ -119,6 +119,10 @@ const connectionFields = [
   'mode',
   'engine',
   'ssl',
+  'sslrootcert',
+  'sslcert',
+  'sslkey',
+  'sslInsecureSkipVerify',
   'extraJdbc',
 ] as const
 const connectionSnapshot = () => JSON.stringify(connectionFields.map((field) => form.value[field]))
@@ -146,6 +150,10 @@ const form = ref<any>({
   timeout: 30,
   lowVersion: false,
   ssl: false,
+  sslrootcert: '',
+  sslcert: '',
+  sslkey: '',
+  sslInsecureSkipVerify: false,
   poolSize: 5,
   engine: 'hive',
   kerberosMode: false,
@@ -205,6 +213,10 @@ const initForm = (item: any, editTable: boolean = false) => {
           : true
       form.value.ssl =
         configuration.ssl !== null && configuration.ssl !== undefined ? configuration.ssl : false
+      form.value.sslrootcert = configuration.sslrootcert ?? ''
+      form.value.sslcert = configuration.sslcert ?? ''
+      form.value.sslkey = configuration.sslkey ?? ''
+      form.value.sslInsecureSkipVerify = configuration.sslInsecureSkipVerify ?? false
       form.value.poolSize =
         configuration.poolSize !== null && configuration.poolSize !== undefined
           ? configuration.poolSize
@@ -291,6 +303,10 @@ const initForm = (item: any, editTable: boolean = false) => {
       timeout: 30,
       lowVersion: false,
       ssl: false,
+      sslrootcert: '',
+      sslcert: '',
+      sslkey: '',
+      sslInsecureSkipVerify: false,
       poolSize: 5,
       engine: 'hive',
       kerberosMode: false,
@@ -415,6 +431,10 @@ const buildConf = () => {
       timeout: form.value.timeout,
       lowVersion: form.value.lowVersion,
       ssl: form.value.ssl,
+      sslrootcert: form.value.sslrootcert,
+      sslcert: form.value.sslcert,
+      sslkey: form.value.sslkey,
+      sslInsecureSkipVerify: form.value.sslInsecureSkipVerify,
       poolSize: form.value.poolSize,
       engine: form.value.engine,
       kerberosMode: form.value.type === 'impala' && form.value.kerberosMode,
@@ -442,6 +462,10 @@ const buildConf = () => {
   delete obj.timeout
   delete obj.lowVersion
   delete obj.ssl
+  delete obj.sslrootcert
+  delete obj.sslcert
+  delete obj.sslkey
+  delete obj.sslInsecureSkipVerify
   delete obj.poolSize
   delete obj.engine
   delete obj.kerberosMode
@@ -911,11 +935,30 @@ defineExpose({
             <el-checkbox v-model="form.lowVersion" :label="t('ds.form.low_version')" />
           </el-form-item>
           <el-form-item
-            v-if="form.type === 'mysql' || form.type === 'doris'"
+            v-if="form.type === 'mysql' || form.type === 'doris' || form.type === 'ck'"
             :label="t('ds.form.ssl')"
             prop="ssl"
           >
             <el-switch v-model="form.ssl" />
+          </el-form-item>
+          <el-form-item
+            v-if="form.type === 'ck' && form.ssl"
+            :label="t('ds.form.ssl_root_cert')"
+            prop="sslrootcert"
+          >
+            <el-input
+              v-model="form.sslrootcert"
+              clearable
+              :placeholder="t('ds.form.ssl_root_cert_tip')"
+            />
+          </el-form-item>
+          <el-form-item v-if="form.type === 'ck' && form.ssl" prop="sslInsecureSkipVerify">
+            <el-checkbox v-model="form.sslInsecureSkipVerify">
+              {{ t('ds.form.ssl_skip_verify') }}
+            </el-checkbox>
+            <div class="ssl-skip-verify-warning">
+              {{ t('ds.form.ssl_skip_verify_warning') }}
+            </div>
           </el-form-item>
           <el-form-item
             v-if="form.type !== 'es' && !(form.type === 'impala' && form.kerberosMode)"
@@ -1255,5 +1298,13 @@ defineExpose({
 .kerberos-credentials-hint {
   margin-bottom: 20px;
   padding: 12px 16px;
+}
+
+.ssl-skip-verify-warning {
+  width: 100%;
+  margin-top: 4px;
+  color: var(--el-color-warning);
+  font-size: 12px;
+  line-height: 1.4;
 }
 </style>

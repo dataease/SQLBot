@@ -89,10 +89,13 @@ def get_uri_from_config(type: str, conf: DatasourceConf) -> str:
             else:
                 db_url = f"oracle+oracledb://{urllib.parse.quote(conf.username)}:{urllib.parse.quote(conf.password)}@{conf.host}:{conf.port}/{conf.database}"
     elif equals_ignore_case(type, "ck"):
-        if conf.extraJdbc is not None and conf.extraJdbc != '':
-            db_url = f"clickhouse+http://{urllib.parse.quote(conf.username)}:{urllib.parse.quote(conf.password)}@{conf.host}:{conf.port}/{conf.database}?{conf.extraJdbc}"
-        else:
-            db_url = f"clickhouse+http://{urllib.parse.quote(conf.username)}:{urllib.parse.quote(conf.password)}@{conf.host}:{conf.port}/{conf.database}"
+        # The clickhouse-sqlalchemy HTTP driver selects the protocol from this
+        # query parameter, defaulting to plaintext http.
+        protocol = "https" if conf.ssl else "http"
+        query = urllib.parse.parse_qsl(conf.extraJdbc or "", keep_blank_values=False)
+        query = [(key, value) for key, value in query if key != "protocol"]
+        query.insert(0, ("protocol", protocol))
+        db_url = f"clickhouse+http://{urllib.parse.quote(conf.username)}:{urllib.parse.quote(conf.password)}@{conf.host}:{conf.port}/{conf.database}?{urllib.parse.urlencode(query)}"
     else:
         raise 'The datasource type not support.'
     return db_url
@@ -112,6 +115,40 @@ def get_extra_config(conf: DatasourceConf):
             else:
                 raise Exception(f'param: {config} is error')
     return config_dict
+
+
+def get_ck_connect_args(conf: DatasourceConf) -> dict:
+    """Build keyword arguments for the ClickHouse HTTP transport.
+
+    The driver forwards every ``connect_args`` key to ``RequestsTransport``, which
+    reads ``verify``/``cert``/``timeout``. Keys such as ``sslmode``,
+    ``sslrootcert`` and ``ssl`` are not understood by the HTTP transport, so
+    translate the certificate settings into the driver equivalents and drop the
+    rest to keep them off the ClickHouse query string.
+    """
+    args = {}
+    for key, value in get_extra_config(conf).items():
+        if key in {"sslmode", "ssl", "sslrootcert", "sslcert", "sslkey"}:
+            continue
+        args[key] = value
+    if conf.ssl:
+        if conf.sslInsecureSkipVerify:
+            # Explicit opt-out: accept any server certificate. The warning records
+            # which datasource disabled verification.
+            SQLBotLogUtil.warning(
+                f"ClickHouse datasource {conf.host}:{conf.port} has TLS certificate "
+                "verification disabled (sslInsecureSkipVerify); the connection is "
+                "vulnerable to man-in-the-middle attacks"
+            )
+            args["verify"] = False
+        else:
+            # Verify the server certificate against the provided CA bundle. Without
+            # an explicit CA path requests falls back to the system trust store.
+            args.setdefault("verify", conf.sslrootcert or True)
+        if conf.sslcert:
+            args["cert"] = (conf.sslcert, conf.sslkey) if conf.sslkey else conf.sslcert
+    args.setdefault("timeout", conf.timeout)
+    return args
 
 
 def get_hs2_auth_config(ds_type: str, conf: DatasourceConf, extra_config: dict) -> dict:
@@ -271,7 +308,9 @@ def get_engine(ds: CoreDatasource, timeout: int = 0, use_pool: bool = False) -> 
         ssl_mode = {"require": True} if conf.ssl else None
         engine = create_engine(get_uri(ds), connect_args={"connect_timeout": conf.timeout, "ssl": ssl_mode, "local_infile": False},
                                **db_config)
-    else:  # ck
+    elif equals_ignore_case(ds.type, 'ck'):
+        engine = create_engine(get_uri(ds), connect_args=get_ck_connect_args(conf), **db_config)
+    else:
         engine = create_engine(get_uri(ds), connect_args={"connect_timeout": conf.timeout}, **db_config)
     return engine
 
@@ -416,6 +455,10 @@ def check_connection(trans: Optional[Trans], ds: CoreDatasource | AssistantOutDs
         conn = get_engine(ds, 10)
         try:
             with conn.connect() as connection:
+                # ClickHouse's HTTP transport opens the socket lazily, so a TLS
+                # handshake failure only surfaces on the first query.
+                if equals_ignore_case(ds.type, 'ck'):
+                    connection.execute(text('SELECT 1'))
                 SQLBotLogUtil.info("success")
                 return True
         except Exception as e:
