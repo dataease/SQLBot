@@ -1,5 +1,6 @@
 import { dashboardApi } from '@/api/dashboard.ts'
 import { dashboardStoreWithOut } from '@/stores/dashboard/dashboard.ts'
+import type { CanvasItem } from '@/utils/canvas.ts'
 import { storeToRefs } from 'pinia'
 
 const dashboardStore = dashboardStoreWithOut()
@@ -79,6 +80,24 @@ export const saveDashboardResource = (params: any, callBack: Function) => {
   saveDashboardResourceTarget(params, commonParams, callBack)
 }
 
+// Keep the editor's view cache intact for undo and moves between tabs.
+const serializeCanvasViews = (components: CanvasItem[], views: Record<string, unknown>) => {
+  const ids = new Set<string>()
+  const collect = (items: CanvasItem[]) => {
+    for (const item of items) {
+      if (item.component === 'SQView') {
+        ids.add(String(item.id))
+      } else if (item.component === 'SQTab' && Array.isArray(item.propValue)) {
+        for (const tab of item.propValue) {
+          if (Array.isArray(tab.componentData)) collect(tab.componentData)
+        }
+      }
+    }
+  }
+  collect(components)
+  return JSON.stringify(Object.fromEntries(Object.entries(views).filter(([id]) => ids.has(id))))
+}
+
 // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
 export const saveDashboardResourceTarget = (params: any, commonParams: any, callBack: Function) => {
   params['workspace_id'] = workspace_id
@@ -90,7 +109,10 @@ export const saveDashboardResourceTarget = (params: any, commonParams: any, call
           ...params,
           component_data: JSON.stringify(commonParams.componentData),
           canvas_style_data: JSON.stringify(commonParams.canvasStyleData),
-          canvas_view_info: JSON.stringify(commonParams.canvasViewInfo),
+          canvas_view_info: serializeCanvasViews(
+            commonParams.componentData,
+            commonParams.canvasViewInfo
+          ),
         }
         dashboardApi.create_canvas(requestParams).then((res: any) => {
           dashboardStore.updateDashboardInfo({
@@ -114,7 +136,10 @@ export const saveDashboardResourceTarget = (params: any, commonParams: any, call
           ...params,
           component_data: JSON.stringify(commonParams.componentData),
           canvas_style_data: JSON.stringify(commonParams.canvasStyleData),
-          canvas_view_info: JSON.stringify(commonParams.canvasViewInfo),
+          canvas_view_info: serializeCanvasViews(
+            commonParams.componentData,
+            commonParams.canvasViewInfo
+          ),
         }
         dashboardApi.update_canvas(requestParams).then((res: any) => {
           callBack(res)

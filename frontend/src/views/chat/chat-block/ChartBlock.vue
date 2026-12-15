@@ -233,17 +233,17 @@ function showSql() {
 }
 
 function addToDashboard() {
+  const record = props.message.record
+  if (!record?.chat_id || !record.id || !record.chart) return
+
   const recordeInfo = {
-    id: '1-1',
+    sourceId: `${record.chat_id}_${record.id}`,
     data: {
       data: data.value,
     },
-    sql: props.message?.record?.sql,
-    datasource: props.message?.record?.datasource,
     chart: {},
   }
-  // @ts-expect-error eslint-disable-next-line @typescript-eslint/ban-ts-comment
-  const chartBaseInfo = JSON.parse(props.message?.record?.chart)
+  const chartBaseInfo = JSON.parse(record.chart)
   if (chartBaseInfo) {
     let yAxis = []
     const axis = chartBaseInfo?.axis

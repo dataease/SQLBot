@@ -291,24 +291,28 @@ def get_chart_data_with_user_live(session: SessionDep, current_user: CurrentUser
 
 
 def get_chart_data_ds(session: SessionDep, ds_id, sql, trans: Trans):
-    json_result: Dict[str, Any] = {'status': 'success', 'data': [], 'message': ''}
     try:
         datasource = get_ds(session, ds_id)
-        if datasource is None:
-            json_result['status'] = 'failed'
-            json_result['message'] = trans('i18n_chat.datasource_not_found')
-            return json_result
-        else:
-            result = exec_sql(ds=datasource, sql=sql, origin_column=False)
-            _data = DataFormat.convert_large_numbers_in_object_array(result.get('data'))
-            _data = DataFormat.normalize_qualified_sql_column_keys_in_object_array(_data)
-            json_result['data'] = _data
-            return json_result
     except Exception as e:
-        SQLBotLogUtil.error("Chart data query failed (error_type=%s)", type(e).__name__, exc_info=False)
-        json_result['status'] = 'failed'
-        json_result['message'] = trans('i18n_chat.chart_data_failed')
-    return json_result
+        return _chart_query_failed(trans, e)
+    return query_chart_data(datasource, sql, trans)
+
+
+def _chart_query_failed(trans: Trans, error: Exception):
+    SQLBotLogUtil.error("Chart data query failed (error_type=%s)", type(error).__name__, exc_info=False)
+    return {'status': 'failed', 'data': [], 'message': trans('i18n_chat.chart_data_failed')}
+
+
+def query_chart_data(datasource: CoreDatasource | None, sql: str, trans: Trans):
+    if datasource is None:
+        return {'status': 'failed', 'data': [], 'message': trans('i18n_chat.datasource_not_found')}
+    try:
+        result = exec_sql(ds=datasource, sql=sql, origin_column=False)
+        data = DataFormat.convert_large_numbers_in_object_array(result.get('data'))
+        data = DataFormat.normalize_qualified_sql_column_keys_in_object_array(data)
+        return {'status': 'success', 'data': data, 'message': ''}
+    except Exception as e:
+        return _chart_query_failed(trans, e)
 
 
 def get_chat_chart_data(session: SessionDep, chat_record_id: int):

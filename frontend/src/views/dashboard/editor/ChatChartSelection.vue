@@ -134,6 +134,7 @@ function adaptorChartInfoList(chatInfo: ChatInfo) {
   chartInfoList.value = []
   if (chatInfo && chatInfo.records) {
     chatInfo.records.forEach((record: any) => {
+      if (!chatInfo.id || !record?.id) return
       const data = getData(record)
       if (
         ((record?.analysis_record_id === undefined || record?.analysis_record_id === null) &&
@@ -144,10 +145,8 @@ function adaptorChartInfoList(chatInfo: ChatInfo) {
           data?.data?.length > 0)
       ) {
         const recordeInfo = {
-          id: chatInfo.id + '_' + record.id,
-          sql: record.sql,
-          datasource: record.datasource,
-          data: data,
+          id: `${chatInfo.id}_${record.id}`,
+          data: { data: data?.data },
           chart: {},
         }
         const chartBaseInfo = JSON.parse(record.chart)

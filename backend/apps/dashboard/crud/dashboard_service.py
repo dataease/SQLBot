@@ -1,15 +1,33 @@
-import base64
-
-from orjson import orjson
-from sqlalchemy import select, and_, text
-
-from apps.chat.curd.chat import get_chart_data_ds
-from apps.dashboard.models.dashboard_model import CoreDashboard, CreateDashboard, QueryDashboard, DashboardBaseResponse
-from common.core.deps import SessionDep, CurrentUser, Trans
-import uuid
 import time
+import uuid
 
+import orjson
+from fastapi import Request
+from sqlalchemy import and_, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from apps.dashboard.crud.canvas_views import (
+    InvalidChartSource,
+    refresh_views,
+    serialize_views,
+)
+from apps.dashboard.models.dashboard_model import (
+    CoreDashboard,
+    CreateDashboard,
+    DashboardBaseResponse,
+    QueryDashboard,
+)
+from common.audit.models.log_model import (
+    OperationModules,
+    OperationStatus,
+    OperationType,
+    SystemLog,
+    SystemLogsResource,
+)
+from common.audit.schemas.logger_decorator import SystemLogger
+from common.core.deps import CurrentUser, SessionDep, Trans
 from common.utils.tree_utils import build_tree_generic
+from common.utils.utils import SQLBotLogUtil
 
 
 def list_resource(session: SessionDep, dashboard: QueryDashboard, current_user: CurrentUser):
@@ -34,48 +52,72 @@ def list_resource(session: SessionDep, dashboard: QueryDashboard, current_user: 
     return tree
 
 
-def load_resource(session: SessionDep, dashboard: QueryDashboard, current_user: CurrentUser, trans: Trans):
+def load_resource(session: SessionDep, dashboard: QueryDashboard, current_user: CurrentUser, trans: Trans,
+                  request: Request | None = None):
     sql = text("""
-               SELECT cd.*,
-                      creator.name AS create_name,
-                      updater.name AS update_name
-               FROM core_dashboard cd
-                        LEFT JOIN sys_user creator ON cd.create_by = creator.id::varchar
-        LEFT JOIN sys_user updater
-               ON cd.update_by = updater.id:: varchar
-               WHERE cd.id = :dashboard_id
-               """)
-    result = session.execute(sql, {"dashboard_id": dashboard.id}).mappings().first()
-
+        SELECT cd.*, creator.name AS create_name, updater.name AS update_name
+        FROM core_dashboard cd
+        LEFT JOIN sys_user creator ON cd.create_by = CAST(creator.id AS VARCHAR)
+        LEFT JOIN sys_user updater ON cd.update_by = CAST(updater.id AS VARCHAR)
+        WHERE cd.id = :dashboard_id AND cd.workspace_id = :workspace_id AND cd.create_by = :owner
+    """)
+    result = session.execute(sql, {
+        "dashboard_id": dashboard.id,
+        "workspace_id": str(current_user.oid),
+        "owner": str(current_user.id),
+    }).mappings().first()
     if not result:
-        raise ValueError(f"Resource with id {dashboard.id} does not exist")
-    if str(result['create_by']) != str(current_user.id):
-        raise ValueError(f"Resource with id {dashboard.id} not owned by the current user")
+        raise InvalidChartSource
 
     result_dict = dict(result)
-    canvas_view_obj = orjson.loads(result_dict['canvas_view_info'])
-    for item in canvas_view_obj.values():
-        if all(key in item for key in ['datasource', 'sql']) and item['datasource'] is not None and item['sql'] is not None:
-            data_result = get_chart_data_ds(session, item['datasource'], item['sql'], trans)
-            item['data']['data'] = data_result['data']
-            item['status'] = data_result['status']
-            item['message'] = data_result['message']
-    result_dict['canvas_view_info'] = orjson.dumps(canvas_view_obj)
+    result_dict["canvas_view_info"], queries = refresh_views(session, current_user, result["canvas_view_info"], trans)
+    if queries:
+        _audit_queries(session, current_user, result_dict, queries, request)
     return result_dict
+
+
+def _audit_queries(session: SessionDep, user: CurrentUser, dashboard: dict, queries: list[dict], request: Request | None):
+    # One entry per load. Never record SQL, connection parameters or returned rows.
+    success = all(query["status"] == "success" for query in queries)
+    log = SystemLog(
+        operation_type=OperationType.VIEW,
+        operation_status=OperationStatus.SUCCESS if success else OperationStatus.FAILED,
+        module=OperationModules.DASHBOARD,
+        operation_detail=orjson.dumps({"queries": queries}).decode(),
+        oid=user.oid,
+        user_id=user.id,
+        user_name=user.name,
+        resource_id=dashboard["id"],
+        resource_name=dashboard["name"],
+        request_method=request.method if request else None,
+        request_path=request.scope.get("path") if request else None,
+        **SystemLogger.get_client_info(request),
+    )
+    try:
+        session.add(log)
+        session.flush()
+        session.add(SystemLogsResource(
+            log_id=log.id, resource_id=dashboard["id"], resource_name=dashboard["name"], module=OperationModules.DASHBOARD
+        ))
+        session.commit()
+    except SQLAlchemyError as exc:
+        session.rollback()
+        SQLBotLogUtil.error("Dashboard audit write failed (error_type=%s)", type(exc).__name__, exc_info=False)
 
 
 def get_create_base_info(user: CurrentUser, dashboard: CreateDashboard):
     new_id = uuid.uuid4().hex
     record = CoreDashboard(**dashboard.model_dump())
-    record.workspace_id = user.oid
+    record.workspace_id = str(user.oid)
     record.id = new_id
-    record.create_by = user.id
+    record.create_by = str(user.id)
     record.create_time = int(time.time())
     return record
 
 
 def create_resource(session: SessionDep, user: CurrentUser, dashboard: CreateDashboard):
     record = get_create_base_info(user, dashboard)
+    record.canvas_view_info = serialize_views(session, user, dashboard.canvas_view_info)
     session.add(record)
     session.flush()
     session.refresh(record)
@@ -97,31 +139,20 @@ def update_resource(session: SessionDep, user: CurrentUser, dashboard: QueryDash
     return record
 
 
-def create_canvas(session: SessionDep, user: CurrentUser, dashboard: CreateDashboard):
-    record = get_create_base_info(user, dashboard)
-    record.node_type = dashboard.node_type
-    record.component_data = dashboard.component_data
-    record.canvas_style_data = dashboard.canvas_style_data
-    record.canvas_view_info = dashboard.canvas_view_info
-    session.add(record)
-    session.flush()
-    session.refresh(record)
-    session.commit()
-    return record
-
-
 def update_canvas(session: SessionDep, user: CurrentUser, dashboard: CreateDashboard):
-    record = session.query(CoreDashboard).filter(CoreDashboard.id == dashboard.id).first()
-    if not record:
-        raise ValueError(f"Resource with id {dashboard.id} does not exist")
-    if str(record.create_by) != str(user.id):
-        raise ValueError(f"Resource with id {dashboard.id} not owned by the current user")
+    record = session.query(CoreDashboard).filter(
+        CoreDashboard.id == dashboard.id,
+        CoreDashboard.workspace_id == str(user.oid),
+        CoreDashboard.create_by == str(user.id),
+    ).first()
+    if record is None:
+        raise InvalidChartSource
+    record.canvas_view_info = serialize_views(session, user, dashboard.canvas_view_info)
     record.name = dashboard.name
-    record.update_by = user.id
+    record.update_by = str(user.id)
     record.update_time = int(time.time())
     record.component_data = dashboard.component_data
     record.canvas_style_data = dashboard.canvas_style_data
-    record.canvas_view_info = dashboard.canvas_view_info
     session.add(record)
     session.commit()
     return record
