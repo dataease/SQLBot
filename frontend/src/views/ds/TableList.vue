@@ -39,7 +39,7 @@
               <span>{{ currentTable.table_name }}</span>
               <el-divider direction="vertical" />
               <span>{{ t('ds.comment') }}:</span>
-              <span>{{ currentTable.custom_comment }}</span>
+              <span>{{ displayedTableComment }}</span>
               <el-button
                 style="margin-left: 10px"
                 text
@@ -133,7 +133,8 @@
 </template>
 
 <script setup lang="tsx">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { tableCommentText } from './js/table-comment'
 import { useI18n } from 'vue-i18n'
 import { datasourceApi } from '@/api/datasource'
 import { onMounted } from 'vue'
@@ -164,6 +165,7 @@ const tableDialog = ref<boolean>(false)
 const fieldDialog = ref<boolean>(false)
 const dsForm = ref()
 const ds = ref<any>({})
+const displayedTableComment = computed(() => tableCommentText(ds.value.type, currentTable.value))
 const tableComment = ref('')
 const fieldComment = ref('')
 
@@ -186,7 +188,7 @@ const back = () => {
 // };
 
 const editTable = () => {
-  tableComment.value = currentTable.value.custom_comment
+  tableComment.value = displayedTableComment.value
   tableDialog.value = true
 }
 
@@ -195,8 +197,14 @@ const closeTable = () => {
 }
 
 const saveTable = () => {
-  currentTable.value.custom_comment = tableComment.value
-  datasourceApi.saveTable(currentTable.value).then(() => {
+  const table = currentTable.value
+  const comment = tableComment.value
+  if (ds.value.type === 'impala' && comment === displayedTableComment.value) {
+    closeTable()
+    return
+  }
+  datasourceApi.saveTable({ ...table, custom_comment: comment }).then(() => {
+    table.custom_comment = comment
     closeTable()
     ElMessage({
       message: t('common.save_success'),

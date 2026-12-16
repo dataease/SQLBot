@@ -186,7 +186,7 @@ async def delete(session: SessionDep, id: int = Path(..., description=f"{PLACEHO
 @router.post("/getTables/{id}", response_model=List[TableSchemaResponse], summary=f"{PLACEHOLDER_PREFIX}ds_get_tables")
 @require_permissions(permission=SqlbotPermission(type='ds', keyExpression="id"))
 async def get_tables(session: SessionDep, id: int = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_id")):
-    return getTables(session, id)
+    return await asyncio.to_thread(getTables, session, id)
 
 
 @router.post("/getTablesByConf", response_model=List[TableSchemaResponse], summary=f"{PLACEHOLDER_PREFIX}ds_get_tables")
@@ -235,7 +235,7 @@ async def get_schema_by_conf(session: SessionDep, trans: Trans, user: CurrentUse
 async def get_fields(session: SessionDep,
                      id: int = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_id"),
                      table_name: str = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_table_name")):
-    return getFields(session, id, table_name)
+    return await asyncio.to_thread(getFields, session, id, table_name)
 
 
 @router.post("/syncFields/{ds_id}/{id}", response_model=None, summary=f"{PLACEHOLDER_PREFIX}ds_sync_fields")
@@ -243,7 +243,7 @@ async def get_fields(session: SessionDep,
 async def sync_fields(session: SessionDep, trans: Trans,
                       ds_id: int = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_id"),
                       id: int = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_table_id")):
-    return sync_single_fields(session, trans, ds_id, id)
+    return await asyncio.to_thread(sync_single_fields, session, trans, ds_id, id)
 
 
 from pydantic import BaseModel
@@ -476,8 +476,15 @@ t_sheet = "数据表列表"
 t_s_col = "Sheet名称"
 t_n_col = "表名"
 t_c_col = "表备注"
+t_comment_snapshot = "__sqlbot_impala_comment_v1"
 f_n_col = "字段名"
 f_c_col = "字段备注"
+
+
+def _comment_snapshot(ds_id, name, comment):
+    # Bind the exported text to the original table, even if rows are reordered.
+    value = json.dumps([ds_id, name, comment or ''], ensure_ascii=False)
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
 @router.get("/exportDsSchema/{id}", response_model=None, summary=f"{PLACEHOLDER_PREFIX}ds_export_ds_schema")
@@ -537,8 +544,15 @@ async def export_ds_schema(session: SessionDep, id: int = Path(..., description=
                             engine_kwargs={'options': {'strings_to_formulas': False}}) as writer:
             for index, df in enumerate(df_list):
                 if index == 0:
-                    pd.DataFrame({df['c0_h']: df['c0'], df['c1_h']: df['c1'], df['c2_h']: df['c2']}
-                                 ).to_excel(writer, sheet_name=df['sheet'], index=False)
+                    columns = {df['c0_h']: df['c0'], df['c1_h']: df['c1'], df['c2_h']: df['c2']}
+                    if id and ds.type == 'impala':
+                        columns[t_comment_snapshot] = [
+                            _comment_snapshot(id, name, text)
+                            for name, text in zip(df['c1'], df['c2'], strict=True)
+                        ]
+                    pd.DataFrame(columns).to_excel(writer, sheet_name=df['sheet'], index=False)
+                    if t_comment_snapshot in columns:
+                        writer.sheets[df['sheet']].set_column(3, 3, None, None, {'hidden': True})
                 else:
                     pd.DataFrame({df['c1_h']: df['c1'], df['c2_h']: df['c2']}).to_excel(writer, sheet_name=df['sheet'],
                                                                                         index=False)
@@ -610,10 +624,13 @@ async def upload_ds_schema(trans: Trans, session: SessionDep,
                 record = by_name.get(table[t_n_col])
                 if record is None:
                     continue
-                # An unedited export must keep following the Impala source.
-                if (ds_type == 'impala' and not (record.custom_comment or '').strip()
-                        and table[t_c_col] == record.table_comment):
-                    continue
+                if ds_type == 'impala':
+                    # The source or a manual override may have changed since export.
+                    if table.get(t_comment_snapshot) == _comment_snapshot(id, record.table_name, table[t_c_col]):
+                        continue
+                    # Also accept older three-column exports and hand-written templates.
+                    if not (record.custom_comment or '').strip() and table[t_c_col] == record.table_comment:
+                        continue
                 record.custom_comment = table[t_c_col]
 
         # update field comment

@@ -143,7 +143,7 @@ def connect_hs2(hive, config):
 
 def _worker(pipe, config, directory):
     conn = cursor = None
-    hs2_started = False
+    impala_started = False
     connected = False
     # Include kinit in the worker's process group so cancellation cannot orphan it.
     if hasattr(os, "setsid"):
@@ -170,8 +170,12 @@ def _worker(pipe, config, directory):
         )
         from pyhive import hive
 
-        hs2_started = True
-        conn = HS2Connection(connect_hs2(hive, config), config.get("database"))
+        impala_started = (
+            config.get("type", config.get("kerberosService", "")).casefold() == "impala"
+        )
+        conn = connect_hs2(hive, config)
+        if impala_started:
+            conn = HS2Connection(conn, config.get("database"))
         cursor = conn.cursor()
         connected = True
         pipe.send((True, None))
@@ -188,7 +192,7 @@ def _worker(pipe, config, directory):
             elif command == "fetchall":
                 pipe.send((True, cursor.fetchall()))
             elif command == "table_comments":
-                pipe.send((True, conn.table_comments()))
+                pipe.send((True, conn.table_comments(value)))
             else:
                 raise ValueError("Unsupported operation")
     except Exception as error:
@@ -211,7 +215,7 @@ def _worker(pipe, config, directory):
         try:
             # Preserve the failure category across the process boundary without
             # passing through connection details or retrying kinit failures.
-            disconnected = hs2_started and isinstance(error, HS2_CONNECTION_ERRORS)
+            disconnected = impala_started and isinstance(error, HS2_CONNECTION_ERRORS)
             pipe.send((_DISCONNECTED if disconnected else False, message))
         except (EOFError, BrokenPipeError):
             pass
@@ -276,8 +280,8 @@ class KerberosConnection:
     def cursor(self):
         return _Cursor(self)
 
-    def table_comments(self):
-        self.pipe.send(("table_comments", None))
+    def table_comments(self, table_name=None):
+        self.pipe.send(("table_comments", table_name))
         return self._receive()
 
     def close(self):
@@ -335,6 +339,9 @@ class _Cursor:
     def fetchall(self):
         self.connection.pipe.send(("fetchall", None))
         return self.connection._receive()
+
+    def table_comments(self, table_name):
+        return self.connection.table_comments(table_name)
 
     def __enter__(self):
         return self
