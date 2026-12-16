@@ -48,7 +48,7 @@ def update_table(session: SessionDep, item: CoreTable):
 
 
 def _table_input(session, table):
-    comment = (table.custom_comment or table.table_comment or "").strip()
+    comment = (table.custom_comment or "").strip() or (table.table_comment or "").strip()
     result = (
         f"# Table: {table.table_name}" + (f", {comment}" if comment else "") + "\n[\n"
     )

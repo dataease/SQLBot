@@ -6,7 +6,7 @@ import platform
 import urllib.parse
 from datetime import datetime, date, time, timedelta
 from decimal import Decimal
-from typing import Optional, List
+from typing import Literal, Optional, List
 
 import oracledb
 import psycopg2
@@ -37,7 +37,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from pyhive import hive
 from apps.db.driver_pool import CheckedDriver
-from apps.db.hs2_pool import connect as connect_hs2
+from apps.db.hs2_pool import HS2_CONNECTION_ERRORS, PoolRecycle, connect as connect_hs2
 from sqlalchemy.pool import NullPool
 from dbutils.pooled_db import PooledDB
 
@@ -383,9 +383,14 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
         conn_conf = get_hs2_auth_config(ds.type, conf, conn_conf)
 
         if not use_pool:
-            conn = hive.connect(host=conf.host, port=conf.port, username=conf.username, database=conf.database,
-                                **conn_conf)
+            connect = connect_hs2 if equals_ignore_case(ds.type, 'impala') else hive.connect
+            conn = connect(host=conf.host, port=conf.port, username=conf.username, database=conf.database,
+                           **conn_conf)
         else:
+            if equals_ignore_case(ds.type, 'impala'):
+                # PyHive reports SQL and permission errors as OperationalError.
+                # Leave recycling to DBUtils but never let it replay statements.
+                conn_conf['failures'] = PoolRecycle
             conn = PooledDB(
                 creator=connect_hs2,
                 host=conf.host,
@@ -613,7 +618,37 @@ def get_schema(ds: CoreDatasource):
                 return res_list
 
 
-def get_tables(ds: CoreDatasource):
+def _fetch_hs2(ds, sql: str, *, purpose: Literal['tables', 'preview', 'query'],
+               include_comments: bool = False):
+    retryable = equals_ignore_case(ds.type, 'impala') and purpose in ('tables', 'preview')
+    visible_tables = None
+    for attempt in range(2):
+        try:
+            # A retry always uses a new session, even if other pool entries are stale.
+            pooled = attempt == 0 and purpose != 'tables'
+            connection = get_driver_pool(ds).connection() if pooled else get_driver_connection(ds)
+            with connection as conn:
+                if visible_tables is None:
+                    with conn.cursor() as cursor:
+                        cursor.execute(sql)
+                        rows = cursor.fetchall()
+                        if not include_comments:
+                            description = cursor.description if purpose in ('preview', 'query') else None
+                            return rows, description
+                        visible_tables = rows
+                # A disconnect here only requires repeating the metadata RPC.
+                return visible_tables, conn.table_comments() if visible_tables else {}
+        except Exception as exc:
+            if retryable and attempt == 0 and isinstance(exc, HS2_CONNECTION_ERRORS):
+                continue
+            if visible_tables is not None:
+                # Keep SHOW TABLES usable if GetTables is unavailable or unsupported.
+                SQLBotLogUtil.warning(f"Impala table comments unavailable: {type(exc).__name__}")
+                return visible_tables, {}
+            raise
+
+
+def get_tables(ds: CoreDatasource, *, include_comments: bool = True):
     if equals_ignore_case(ds.type, "excel"):
         # Excel imports share a database; only this datasource's sheets are visible.
         sheets = json.loads(aes_decrypt(ds.configuration)).get("sheets") or []
@@ -622,7 +657,8 @@ def get_tables(ds: CoreDatasource):
     conf = DatasourceConf(**json.loads(aes_decrypt(ds.configuration))) if not equals_ignore_case(ds.type,
                                                                                                  "excel") else get_engine_config()
     db = DB.get_db(ds.type)
-    sql, sql_param = get_table_sql(ds, conf, get_version(ds))
+    version = '' if equals_ignore_case(ds.type, 'impala') else get_version(ds)
+    sql, sql_param = get_table_sql(ds, conf, version)
     if db.connect_type == ConnectType.sqlalchemy:
         with sessionmaker(bind=get_engine(ds))() as session:
             with session.execute(text(sql), {"param": sql_param}) as result:
@@ -661,11 +697,12 @@ def get_tables(ds: CoreDatasource):
             res_list = [TableSchema(*item) for item in res]
             return res_list
         elif equals_ignore_case(ds.type, 'hive', 'impala'):
-            with get_driver_connection(ds) as conn, conn.cursor() as cursor:
-                cursor.execute(sql)
-                res = cursor.fetchall()
-                res_list = [TableSchema(*item) for item in parse_hive_table_rows(res, is_spark_thrift(conf))]
-                return res_list
+            with_comments = include_comments and equals_ignore_case(ds.type, 'impala')
+            res, comments = _fetch_hs2(ds, sql, purpose='tables', include_comments=with_comments)
+            tables = parse_hive_table_rows(res, is_spark_thrift(conf))
+            if with_comments:
+                return [TableSchema(name, comments.get(name.casefold())) for name, _ in tables]
+            return [TableSchema(*item) for item in tables]
 
 
 def get_fields(ds: CoreDatasource, table_name: str = None):
@@ -712,11 +749,18 @@ def get_fields(ds: CoreDatasource, table_name: str = None):
             res_list = [ColumnSchema(*item) for item in res]
             return res_list
         elif equals_ignore_case(ds.type, 'hive', 'impala'):
-            with get_driver_pool(ds).connection() as conn, conn.cursor() as cursor:
-                cursor.execute(sql)
-                res = cursor.fetchall()
-                res_list = [ColumnSchema(*item) for item in parse_hive_field_rows(res, is_spark_thrift(conf))]
-                return res_list
+            def describe(connection):
+                with connection as conn, conn.cursor() as cursor:
+                    cursor.execute(sql)
+                    return cursor.fetchall()
+
+            try:
+                res = describe(get_driver_pool(ds).connection())
+            except HS2_CONNECTION_ERRORS:
+                if not equals_ignore_case(ds.type, 'impala'):
+                    raise
+                res = describe(get_driver_connection(ds))
+            return [ColumnSchema(*item) for item in parse_hive_field_rows(res, is_spark_thrift(conf))]
 
 
 def convert_value(value, datetime_format='space'):
@@ -920,7 +964,7 @@ def convert_mssql_value(value, col_idx, string_col_idx_set, is_mssql):
     return value
 
 
-def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=False):
+def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=False, *, is_preview=False):
     while sql.endswith(';'):
         sql = sql[:-1]
     # check execute sql only contain read operations
@@ -1059,24 +1103,19 @@ def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=
             except Exception as ex:
                 raise Exception(str(ex))
         elif equals_ignore_case(ds.type, 'hive', 'impala'):
-            with get_driver_pool(ds).connection() as conn, conn.cursor() as cursor:
-                try:
-                    # Hive uses backticks for identifiers; normalize quoted identifiers as a compatibility fallback.
-                    hive_sql = re.sub(r'"([A-Za-z_][A-Za-z0-9_]*)"', r'`\1`', sql)
-                    cursor.execute(hive_sql)
-                    res = cursor.fetchall()
-                    columns = [field[0] for field in cursor.description] if origin_column else [field[0].lower() for
-                                                                                                field in
-                                                                                                cursor.description]
-                    fields_info = build_fields_info_from_cursor(cursor, origin_column, 'hive')
-                    result_list = [
-                        {str(columns[i]): convert_value(value) for i, value in enumerate(tuple_item)} for tuple_item in
-                        res
-                    ]
-                    return {"fields": columns, "data": result_list, "fields_info": fields_info,
-                            "sql": bytes.decode(base64.b64encode(bytes(hive_sql, 'utf-8')))}
-                except Exception as ex:
-                    raise ParseSQLResultError(str(ex))
+            try:
+                # Hive uses backticks for identifiers; normalize quoted identifiers as a compatibility fallback.
+                hive_sql = re.sub(r'"([A-Za-z_][A-Za-z0-9_]*)"', r'`\1`', sql)
+                res, description = _fetch_hs2(ds, hive_sql, purpose='preview' if is_preview else 'query')
+                fields_info = _build_fields_info(description, origin_column, 'hive')
+                columns = [field["name"] for field in fields_info]
+                result_list = [
+                    {str(columns[i]): convert_value(value) for i, value in enumerate(row)} for row in res
+                ]
+                return {"fields": columns, "data": result_list, "fields_info": fields_info,
+                        "sql": bytes.decode(base64.b64encode(bytes(hive_sql, 'utf-8')))}
+            except Exception as ex:
+                raise ParseSQLResultError(str(ex)) from ex
 
 
 def build_fields_info_from_cursor(cursor, origin_column, db_type='postgresql'):
@@ -1091,9 +1130,13 @@ def build_fields_info_from_cursor(cursor, origin_column, db_type='postgresql'):
     Returns:
         list: 包含字段名和是否数值类型的字典列表
     """
+    return _build_fields_info(cursor.description, origin_column, db_type)
+
+
+def _build_fields_info(description, origin_column, db_type):
     fields_info = []
 
-    for col_info in cursor.description:
+    for col_info in description:
         col_name = col_info[0]
 
         if db_type in ('mysql', 'mariadb', 'doris', 'starrocks'):
