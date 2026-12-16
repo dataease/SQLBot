@@ -14,6 +14,7 @@ import TableRelationship from '@/views/ds/TableRelationship.vue'
 import icon_mindnote_outlined from '@/assets/svg/icon_mindnote_outlined.svg'
 import { Refresh } from '@element-plus/icons-vue'
 import { debounce } from 'lodash-es'
+import { tableCommentText } from './js/table-comment'
 
 interface Table {
   name: string
@@ -72,11 +73,7 @@ const total = ref(1000)
 const showNum = ref(100)
 const currentTable = ref<any>({})
 const ds = ref<any>({})
-const displayedTableComment = computed(() => {
-  const { custom_comment, table_comment } = currentTable.value
-  if (ds.value.type === 'impala' && !custom_comment?.trim()) return table_comment || ''
-  return custom_comment || ''
-})
+const displayedTableComment = computed(() => tableCommentText(ds.value.type, currentTable.value))
 const btnSelect = ref('d')
 const isDrag = ref(false)
 const tableName = ref<any[]>([])

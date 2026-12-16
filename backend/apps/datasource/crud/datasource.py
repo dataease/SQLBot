@@ -230,8 +230,7 @@ async def delete_ds(session: SessionDep, id: int):
 
 def getTables(session: SessionDep, id: int):
     ds = session.exec(select(CoreDatasource).where(CoreDatasource.id == id)).first()
-    tables = get_tables(ds)
-    return tables
+    return get_tables(ds, use_pool=True)
 
 
 def getTablesByDs(session: SessionDep, ds: CoreDatasource):
@@ -262,7 +261,8 @@ def sync_single_fields(session: SessionDep, trans: Trans, ds_id: int, id: int):
         raise HTTPException(status_code=500, detail='The data source ID does not match the table ID')
     ds = session.query(CoreDatasource).filter(CoreDatasource.id == table.ds_id).first()
 
-    tables = getTablesByDs(session, ds)
+    tables = (get_tables(ds, comment_table=table.table_name, use_pool=True) if ds.type == 'impala'
+              else getTablesByDs(session, ds))
     source = next((item for item in tables if item.tableName == table.table_name), None)
     if source is None:
         raise HTTPException(status_code=500, detail=trans('i18n_table_not_exist'))
@@ -503,7 +503,7 @@ def updateNum(session: SessionDep, ds: CoreDatasource):
     if ds.type == 'excel':
         all_tables = json.loads(aes_decrypt(ds.configuration)).get('sheets')
     elif ds.type == 'impala':
-        all_tables = get_tables(ds, include_comments=False)
+        all_tables = get_tables(ds, include_comments=False, use_pool=True)
     else:
         all_tables = get_tables(ds)
     selected_tables = get_tables_by_ds_id(session, ds.id)

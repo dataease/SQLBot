@@ -3,6 +3,7 @@
 from contextlib import suppress
 from functools import partial
 
+from dbutils.pooled_db import PooledDB
 from pyhive import hive
 from TCLIService.ttypes import TExecuteStatementResp, TGetTablesReq, TStatusCode
 from thrift.protocol.TProtocol import TProtocolException
@@ -20,6 +21,65 @@ HS2_CONNECTION_ERRORS = (
 
 class PoolRecycle(Exception):
     """DBUtils uses this class for maxusage, never for an Impala SQL error."""
+
+
+def read_pooled(get_pool, read, *, retry):
+    """Allow one Impala read retry, including failures during checkout."""
+    try:
+        pool = get_pool()
+        checkout = pool.connection()
+    except HS2_CONNECTION_ERRORS:
+        if not retry:
+            raise
+        with get_pool().connection() as conn:
+            return read(conn)
+
+    with checkout as conn:
+        try:
+            return read(conn)
+        except HS2_CONNECTION_ERRORS:
+            if not retry:
+                raise
+            if isinstance(pool, PooledDB):
+                # Recover in place so concurrent callers still respect poolSize.
+                conn.ping(reconnect=True)
+                return read(conn)
+
+    # A Kerberos session owns a disposable worker. Release it before retrying.
+    with pool.connection() as conn:
+        return read(conn)
+
+
+class _HiveConnection:
+    """Keep the native PyHive cursors and DBUtils failover for Hive and Spark."""
+
+    def __init__(self, connection):
+        self._connection = connection
+        self._unavailable = False
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+    def cursor(self, *args, **kwargs):
+        if self._unavailable:
+            raise ConnectionError("HiveServer2 connection unavailable")
+        return self._connection.cursor(*args, **kwargs)
+
+    def ping(self, reconnect=False):
+        try:
+            with self._connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.fetchall()
+        except (TTransportException, OSError, EOFError) as exc:
+            self._unavailable = True
+            raise ConnectionError("HiveServer2 connection unavailable") from exc
+
+
+def connect_hive(**kwargs):
+    return _HiveConnection(hive.connect(**kwargs))
+
+
+connect_hive.dbapi = hive
 
 
 class _HS2Cursor:
@@ -53,14 +113,18 @@ class _HS2Cursor:
         if not self._connection._unavailable:
             self._connection._call(self._cursor.close)
 
+    def table_comments(self, table_name):
+        return self._connection.table_comments(table_name)
+
 
 class HS2Connection:
     dbapi = hive
 
-    def __init__(self, connection, database=None):
+    def __init__(self, connection, database=None, *, open_session=None):
         self._connection = connection
         self._database = database or "default"
         self._unavailable = False
+        self._open_session = open_session
 
     def __getattr__(self, name):
         return getattr(self._connection, name)
@@ -105,12 +169,12 @@ class HS2Connection:
     def cursor(self, *args, **kwargs):
         return _HS2Cursor(self, self._call(self._connection.cursor, *args, **kwargs))
 
-    def table_comments(self) -> dict[str, str]:
+    def table_comments(self, table_name=None) -> dict[str, str]:
         """Read Impala REMARKS in one metadata operation on the current session."""
         request = TGetTablesReq(
             sessionHandle=self._connection.sessionHandle,
             schemaName=self._database,
-            tableName="%",
+            tableName=table_name or "%",
         )
         with self.cursor() as cursor:
             response = self._call(self._connection.client.GetTables, request)
@@ -132,6 +196,7 @@ class HS2Connection:
                 for row in cursor.fetchall()
                 if row[name]
                 and (row[schema] or "").casefold() == self._database.casefold()
+                and (not table_name or row[name].casefold() == table_name.casefold())
             }
 
     def close(self):
@@ -139,6 +204,12 @@ class HS2Connection:
             self._call(self._connection.close)
 
     def ping(self, reconnect=False):
+        # DBUtils checks out with reconnect=False. Only an explicit read retry
+        # may replace the failed session while retaining the same pool slot.
+        if reconnect and self._unavailable and self._open_session:
+            self._connection = self._open_session()
+            self._unavailable = False
+            return
         try:
             with self.cursor() as cursor:
                 cursor.execute("SELECT 1")
@@ -154,7 +225,12 @@ class HS2Connection:
 
 
 def connect(**kwargs):
-    return HS2Connection(hive.connect(**kwargs), kwargs.get("database"))
+    def open_session():
+        return hive.connect(**kwargs)
+
+    return HS2Connection(
+        open_session(), kwargs.get("database"), open_session=open_session
+    )
 
 
 # DBUtils needs the original DB-API error classes and thread-safety contract.

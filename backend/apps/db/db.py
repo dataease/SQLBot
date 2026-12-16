@@ -37,7 +37,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from pyhive import hive
 from apps.db.driver_pool import CheckedDriver
-from apps.db.hs2_pool import HS2_CONNECTION_ERRORS, PoolRecycle, connect as connect_hs2
+from apps.db.hs2_pool import HS2_CONNECTION_ERRORS, PoolRecycle, connect as connect_hs2, connect_hive
 from sqlalchemy.pool import NullPool
 from dbutils.pooled_db import PooledDB
 
@@ -296,7 +296,8 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
         if not equals_ignore_case(ds.type, 'hive', 'impala'):
             raise ValueError('Kerberos requires HiveServer2')
         from apps.db.kerberos_connection import KerberosConnection, KerberosPool
-        return KerberosPool(conf.model_dump()) if use_pool else KerberosConnection(conf.model_dump())
+        config = conf.model_dump() | {"type": ds.type}
+        return KerberosPool(config) if use_pool else KerberosConnection(config)
     extra_config_dict = get_extra_config(conf)
 
     pool_size = conf.poolSize if conf.poolSize else 5
@@ -392,7 +393,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
                 # Leave recycling to DBUtils but never let it replay statements.
                 conn_conf['failures'] = PoolRecycle
             conn = PooledDB(
-                creator=connect_hs2,
+                creator=connect_hs2 if equals_ignore_case(ds.type, 'impala') else connect_hive,
                 host=conf.host,
                 port=conf.port,
                 username=conf.username,
@@ -619,36 +620,53 @@ def get_schema(ds: CoreDatasource):
 
 
 def _fetch_hs2(ds, sql: str, *, purpose: Literal['tables', 'preview', 'query'],
-               include_comments: bool = False):
-    retryable = equals_ignore_case(ds.type, 'impala') and purpose in ('tables', 'preview')
+               include_comments: bool = False, comment_table: str | None = None, use_pool: bool = False):
+    from apps.db.hs2_pool import read_pooled
+
+    impala = equals_ignore_case(ds.type, 'impala')
+    if purpose != 'tables':
+        def query(conn):
+            with conn.cursor() as cursor:
+                cursor.execute(sql)
+                return cursor.fetchall(), cursor.description
+
+        return read_pooled(lambda: get_driver_pool(ds), query, retry=impala and purpose == 'preview')
+
     visible_tables = None
-    for attempt in range(2):
+
+    def discover(conn):
+        nonlocal visible_tables
+        # Retry only the metadata RPC if SHOW TABLES already succeeded.
+        if visible_tables is None:
+            with conn.cursor() as cursor:
+                cursor.execute(sql)
+                visible_tables = cursor.fetchall()
+        if not include_comments or not visible_tables:
+            return visible_tables, {}
+        with conn.cursor() as cursor:
+            return visible_tables, cursor.table_comments(comment_table)
+
+    try:
+        if impala and use_pool:
+            return read_pooled(lambda: get_driver_pool(ds), discover, retry=True)
+        # Connections entered in the form must not replace a saved pool.
         try:
-            # A retry always uses a new session, even if other pool entries are stale.
-            pooled = attempt == 0 and purpose != 'tables'
-            connection = get_driver_pool(ds).connection() if pooled else get_driver_connection(ds)
-            with connection as conn:
-                if visible_tables is None:
-                    with conn.cursor() as cursor:
-                        cursor.execute(sql)
-                        rows = cursor.fetchall()
-                        if not include_comments:
-                            description = cursor.description if purpose in ('preview', 'query') else None
-                            return rows, description
-                        visible_tables = rows
-                # A disconnect here only requires repeating the metadata RPC.
-                return visible_tables, conn.table_comments() if visible_tables else {}
-        except Exception as exc:
-            if retryable and attempt == 0 and isinstance(exc, HS2_CONNECTION_ERRORS):
-                continue
-            if visible_tables is not None:
-                # Keep SHOW TABLES usable if GetTables is unavailable or unsupported.
-                SQLBotLogUtil.warning(f"Impala table comments unavailable: {type(exc).__name__}")
-                return visible_tables, {}
+            with get_driver_connection(ds) as conn:
+                return discover(conn)
+        except HS2_CONNECTION_ERRORS:
+            if not impala:
+                raise
+            with get_driver_connection(ds) as conn:
+                return discover(conn)
+    except Exception as exc:
+        if visible_tables is None:
             raise
+        SQLBotLogUtil.warning(f"Impala table comments unavailable: {type(exc).__name__}")
+        return visible_tables, {}
 
 
-def get_tables(ds: CoreDatasource, *, include_comments: bool = True):
+def get_tables(ds: CoreDatasource, *, include_comments: bool = True, comment_table: str | None = None,
+               use_pool: bool = False):
     if equals_ignore_case(ds.type, "excel"):
         # Excel imports share a database; only this datasource's sheets are visible.
         sheets = json.loads(aes_decrypt(ds.configuration)).get("sheets") or []
@@ -698,7 +716,8 @@ def get_tables(ds: CoreDatasource, *, include_comments: bool = True):
             return res_list
         elif equals_ignore_case(ds.type, 'hive', 'impala'):
             with_comments = include_comments and equals_ignore_case(ds.type, 'impala')
-            res, comments = _fetch_hs2(ds, sql, purpose='tables', include_comments=with_comments)
+            res, comments = _fetch_hs2(ds, sql, purpose='tables', include_comments=with_comments,
+                                       comment_table=comment_table, use_pool=use_pool)
             tables = parse_hive_table_rows(res, is_spark_thrift(conf))
             if with_comments:
                 return [TableSchema(name, comments.get(name.casefold())) for name, _ in tables]
@@ -749,17 +768,14 @@ def get_fields(ds: CoreDatasource, table_name: str = None):
             res_list = [ColumnSchema(*item) for item in res]
             return res_list
         elif equals_ignore_case(ds.type, 'hive', 'impala'):
-            def describe(connection):
-                with connection as conn, conn.cursor() as cursor:
+            from apps.db.hs2_pool import read_pooled
+
+            def describe(conn):
+                with conn.cursor() as cursor:
                     cursor.execute(sql)
                     return cursor.fetchall()
 
-            try:
-                res = describe(get_driver_pool(ds).connection())
-            except HS2_CONNECTION_ERRORS:
-                if not equals_ignore_case(ds.type, 'impala'):
-                    raise
-                res = describe(get_driver_connection(ds))
+            res = read_pooled(lambda: get_driver_pool(ds), describe, retry=equals_ignore_case(ds.type, 'impala'))
             return [ColumnSchema(*item) for item in parse_hive_field_rows(res, is_spark_thrift(conf))]
 
 
