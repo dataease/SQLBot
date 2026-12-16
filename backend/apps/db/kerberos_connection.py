@@ -10,7 +10,10 @@ import tempfile
 import threading
 from pathlib import Path
 
+from apps.db.hs2_pool import HS2_CONNECTION_ERRORS, HS2Connection
+
 _LIMIT = threading.BoundedSemaphore(8)
+_DISCONNECTED = "disconnected"
 _ERROR = (
     "Kerberos connection failed; check credentials, KDC, DNS and runtime dependencies"
 )
@@ -140,6 +143,7 @@ def connect_hs2(hive, config):
 
 def _worker(pipe, config, directory):
     conn = cursor = None
+    hs2_started = False
     connected = False
     # Include kinit in the worker's process group so cancellation cannot orphan it.
     if hasattr(os, "setsid"):
@@ -166,12 +170,16 @@ def _worker(pipe, config, directory):
         )
         from pyhive import hive
 
-        conn = connect_hs2(hive, config)
+        hs2_started = True
+        conn = HS2Connection(connect_hs2(hive, config), config.get("database"))
         cursor = conn.cursor()
         connected = True
         pipe.send((True, None))
         while True:
-            command, value = pipe.recv()
+            try:
+                command, value = pipe.recv()
+            except EOFError:
+                break
             if command == "close":
                 break
             if command == "execute":
@@ -179,10 +187,10 @@ def _worker(pipe, config, directory):
                 pipe.send((True, cursor.description))
             elif command == "fetchall":
                 pipe.send((True, cursor.fetchall()))
+            elif command == "table_comments":
+                pipe.send((True, conn.table_comments()))
             else:
                 raise ValueError("Unsupported operation")
-    except (EOFError, BrokenPipeError):
-        pass
     except Exception as error:
         message = _ERROR
         if connected:
@@ -201,7 +209,10 @@ def _worker(pipe, config, directory):
                         detail = detail.replace(secret, "[redacted]")
                 message += ": " + detail[:4000]
         try:
-            pipe.send((False, message))
+            # Preserve the failure category across the process boundary without
+            # passing through connection details or retrying kinit failures.
+            disconnected = hs2_started and isinstance(error, HS2_CONNECTION_ERRORS)
+            pipe.send((_DISCONNECTED if disconnected else False, message))
         except (EOFError, BrokenPipeError):
             pass
     finally:
@@ -250,17 +261,24 @@ class KerberosConnection:
             self.close()
             raise RuntimeError(_ERROR)
         try:
-            ok, result = self.pipe.recv()
+            status, result = self.pipe.recv()
         except (EOFError, OSError):
             self.close()
             raise RuntimeError(_ERROR) from None
-        if not ok:
+        if status == _DISCONNECTED:
+            self.close()
+            raise ConnectionError(result)
+        if not status:
             self.close()
             raise RuntimeError(result)
         return result
 
     def cursor(self):
         return _Cursor(self)
+
+    def table_comments(self):
+        self.pipe.send(("table_comments", None))
+        return self._receive()
 
     def close(self):
         if self.closed:

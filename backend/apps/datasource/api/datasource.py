@@ -516,7 +516,10 @@ async def export_ds_schema(session: SessionDep, id: int = Path(..., description=
             for index, table in enumerate(tables):
                 df1['c0'].append(f"Sheet{index}")
                 df1['c1'].append(table.table_name)
-                df1['c2'].append(table.custom_comment)
+                comment = table.custom_comment
+                if ds.type == 'impala' and not (comment or '').strip():
+                    comment = table.table_comment
+                df1['c2'].append(comment)
 
                 fields = session.query(CoreField).filter(CoreField.table_id == table.id).order_by(
                     CoreField.field_index.asc()).all()
@@ -529,7 +532,9 @@ async def export_ds_schema(session: SessionDep, id: int = Path(..., description=
         # build dataframe and export
         output = io.BytesIO()
 
-        with (pd.ExcelWriter(output, engine='xlsxwriter') as writer):
+        # Metadata is text, including comments that begin with '='.
+        with pd.ExcelWriter(output, engine='xlsxwriter',
+                            engine_kwargs={'options': {'strings_to_formulas': False}}) as writer:
             for index, df in enumerate(df_list):
                 if index == 0:
                     pd.DataFrame({df['c0_h']: df['c0'], df['c1_h']: df['c1'], df['c2_h']: df['c2']}
@@ -593,19 +598,23 @@ async def upload_ds_schema(trans: Trans, session: SessionDep,
         changed_ids = []
         if table_sheet:
             names = [table[t_n_col] for table in table_sheet]
-            changed_ids = session.query(CoreTable.id).filter(
+            records = session.query(CoreTable).filter(
                 CoreTable.ds_id == id, CoreTable.table_name.in_(names)).all()
-            changed_ids = [row[0] for row in changed_ids]
+            changed_ids = [row.id for row in records]
             invalidate_metadata(session, id, changed_ids)
 
-        # get data and update
-        # update table comment
-        if table_sheet and len(table_sheet) > 0:
+            by_name = {row.table_name: row for row in records}
+            ds_type = session.query(CoreDatasource.type).filter(CoreDatasource.id == id).scalar()
             for table in table_sheet:
                 sheet_table_map[table[t_s_col]] = table[t_n_col]
-                session.query(CoreTable).filter(
-                    and_(CoreTable.ds_id == id, CoreTable.table_name == table[t_n_col])).update(
-                    {'custom_comment': table[t_c_col]})
+                record = by_name.get(table[t_n_col])
+                if record is None:
+                    continue
+                # An unedited export must keep following the Impala source.
+                if (ds_type == 'impala' and not (record.custom_comment or '').strip()
+                        and table[t_c_col] == record.table_comment):
+                    continue
+                record.custom_comment = table[t_c_col]
 
         # update field comment
         if field_sheets and len(field_sheets) > 0:

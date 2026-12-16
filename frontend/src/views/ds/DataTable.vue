@@ -72,6 +72,11 @@ const total = ref(1000)
 const showNum = ref(100)
 const currentTable = ref<any>({})
 const ds = ref<any>({})
+const displayedTableComment = computed(() => {
+  const { custom_comment, table_comment } = currentTable.value
+  if (ds.value.type === 'impala' && !custom_comment?.trim()) return table_comment || ''
+  return custom_comment || ''
+})
 const btnSelect = ref('d')
 const isDrag = ref(false)
 const tableName = ref<any[]>([])
@@ -187,7 +192,7 @@ const closeTable = () => {
   tableDialog.value = false
 }
 const editTable = () => {
-  tableComment.value = currentTable.value.custom_comment
+  tableComment.value = displayedTableComment.value
   tableDialog.value = true
 }
 const changeChecked = () => {
@@ -200,8 +205,15 @@ const changeChecked = () => {
   })
 }
 const saveTable = () => {
-  currentTable.value.custom_comment = tableComment.value
-  datasourceApi.saveTable(currentTable.value).then(() => {
+  // Saving the unchanged source comment must not turn it into a manual override.
+  if (ds.value.type === 'impala' && tableComment.value === displayedTableComment.value) {
+    closeTable()
+    return
+  }
+  const table = currentTable.value
+  const comment = tableComment.value
+  datasourceApi.saveTable({ ...table, custom_comment: comment }).then(() => {
+    table.custom_comment = comment
     closeTable()
     ElMessage({
       message: t('common.save_success'),
@@ -219,10 +231,8 @@ const refresh = () => {
   datasourceApi.tableList(props.info.id).then((res) => {
     tableList.value = res
     if (!currentTable.value.table_name) return
-    const nameArr = tableList.value.map((ele: any) => ele.table_name)
-    if (!nameArr.includes(currentTable.value.table_name)) {
-      currentTable.value = {}
-    }
+    currentTable.value =
+      tableList.value.find((item) => item.table_name === currentTable.value.table_name) || {}
   })
 }
 
@@ -258,10 +268,14 @@ const changeStatus = (row: any) => {
 
 const syncFields = () => {
   loading.value = true
+  const table = currentTable.value
   datasourceApi
-    .syncFields(currentTable.value.ds_id, currentTable.value.id)
-    .then(() => {
-      btnSelectClick('d')
+    .syncFields(table.ds_id, table.id)
+    .then((result) => {
+      if (ds.value.type === 'impala' && result?.table_comment != null) {
+        table.table_comment = result.table_comment
+      }
+      if (currentTable.value.id === table.id) btnSelectClick('d')
       ElMessage.success(t('ds.sync_fields_success'))
       loading.value = false
     })
@@ -507,8 +521,8 @@ const btnSelectClick = (val: any) => {
           </div>
           <div class="notes">
             {{ $t('about.remark') }}:
-            <span :title="currentTable.custom_comment" class="field-notes">{{
-              currentTable.custom_comment || '-'
+            <span :title="displayedTableComment" class="field-notes">{{
+              displayedTableComment || '-'
             }}</span>
 
             <el-tooltip :offset="14" effect="dark" :content="$t('datasource.edit')" placement="top">

@@ -35,6 +35,12 @@ const props = withDefaults(
   }
 )
 
+type SavedTable = {
+  table_name: string
+  table_comment?: string | null
+  custom_comment?: string | null
+}
+
 const dsFormRef = ref<FormInstance>()
 const excelDetailDialogRef = ref<InstanceType<typeof ExcelDetailDialog>>()
 const emit = defineEmits(['refresh', 'changeActiveStep', 'close'])
@@ -231,10 +237,8 @@ const initForm = (item: any, editTable: boolean = false) => {
       tableListLoadingV1.value = true
       datasourceApi
         .tableList(item.id)
-        .then((res: any) => {
-          checkList.value = res.map((ele: any) => {
-            return ele.table_name
-          })
+        .then((res: SavedTable[]) => {
+          checkList.value = res.map((ele) => ele.table_name)
           if (item.type === 'excel') {
             tableList.value = form.value.sheets
             nextTick(() => {
@@ -245,6 +249,15 @@ const initForm = (item: any, editTable: boolean = false) => {
             datasourceApi
               .getTables(item.id)
               .then((table) => {
+                if (item.type === 'impala') {
+                  const saved = new Map(res.map((row) => [row.table_name, row]))
+                  table.forEach((row: any) => {
+                    const local = saved.get(row.tableName)
+                    // Only tableComment is sent back when saving the selection.
+                    row.displayComment =
+                      local?.custom_comment?.trim() || (row.tableComment ?? local?.table_comment)
+                  })
+                }
                 tableList.value = table
                 checkList.value = checkList.value.filter((ele: string) => {
                   return table
@@ -566,10 +579,15 @@ onMounted(() => {
 })
 
 const keywords = ref('')
+const selectionComment = (row: any) =>
+  form.value.type === 'impala' ? row.displayComment || row.tableComment || '' : ''
 const tableListWithSearch = computed(() => {
   if (!keywords.value) return tableList.value
-  return tableList.value.filter((ele: any) =>
-    ele.tableName.toLowerCase().includes(keywords.value.toLowerCase())
+  const keyword = keywords.value.toLowerCase()
+  return tableList.value.filter(
+    (ele: any) =>
+      ele.tableName.toLowerCase().includes(keyword) ||
+      selectionComment(ele).toLowerCase().includes(keyword)
   )
 })
 
@@ -1036,8 +1054,15 @@ defineExpose({
                     <el-icon size="16" style="margin-right: 8px">
                       <icon_form_outlined></icon_form_outlined>
                     </el-icon>
-                    {{ tableListWithSearch[index].tableName }}</el-checkbox
-                  >
+                    {{ tableListWithSearch[index].tableName }}
+                    <span
+                      v-if="selectionComment(tableListWithSearch[index])"
+                      class="selection-comment"
+                      :title="selectionComment(tableListWithSearch[index])"
+                    >
+                      {{ selectionComment(tableListWithSearch[index]) }}
+                    </span>
+                  </el-checkbox>
                 </div>
               </template>
             </FixedSizeList>
@@ -1213,6 +1238,14 @@ defineExpose({
       :deep(.ed-checkbox__label) {
         display: inline-flex;
         align-items: center;
+      }
+
+      .selection-comment {
+        margin-left: 12px;
+        color: #646a73;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
       }
 
       :deep(.ed-vl__window) {
