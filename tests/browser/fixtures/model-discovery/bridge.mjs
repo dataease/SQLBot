@@ -18,7 +18,19 @@ export const request = {
       : url === "/system/aimodel/1"
         ? { ...fixture, ...window.modelEditFixture }
         : [],
-  put: async () => ({}),
+  put: async (url, data) => {
+    const response = await fetch("/api" + url, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      window.ElMessage.error(body);
+      throw new Error(body);
+    }
+    return body;
+  },
   fetchStream: async (url, data, controller) =>
     fetch("/api" + url, {
       method: "POST",

@@ -12,7 +12,7 @@ from apps.system.crud.aimodel_manage import get_ai_model_list_by_workspace
 from apps.system.crud.workspace_model import resolve_model_id, get_model_impacts, apply_model_impact_resolutions
 from apps.system.schemas.workspace_model import ModelMappingUpdate, ModelImpactResolution, ModelImpact
 from apps.system.models.system_model import AiModelDetail, AiModelWorkspaceMapping, AiModelBrief
-from apps.system.schemas.ai_model_schema import AiModelConfigItem, AiModelCreator, AiModelEditDetail, AiModelEditor, AiModelGridItem, ModelDiscoveryRequest
+from apps.system.schemas.ai_model_schema import AiModelConfigItem, AiModelCreator, AiModelEditor, AiModelGridItem, ModelDiscoveryRequest
 from apps.system.schemas.permission import SqlbotPermission, require_permissions
 from common.core.deps import SessionDep, Trans, CurrentUser, CurrentAssistant
 from common.utils.crypto import sqlbot_decrypt
@@ -38,8 +38,14 @@ async def list_provider_models(info: ModelDiscoveryRequest, trans: Trans):
 async def check_llm(info: AiModelCreator, trans: Trans):
     async def generate():
         try:
-            additional_params = {item.key: prepare_model_arg(item.val) for item in info.config_list if
-                                 item.key and item.val is not None and item.val != ""}
+            fixed_fields = set(LLMConfig.fixed_option_fields())
+            if info.protocol != 1:
+                fixed_fields.update(("streaming", "stream"))
+            additional_params = {
+                item.key: prepare_model_arg(item.val)
+                for item in info.config_list
+                if item.key and (item.key in fixed_fields or item.val not in (None, ""))
+            }
             config = LLMConfig(
                 model_type="openai" if info.protocol == 1 else "vllm",
                 model_name=info.base_model,
@@ -58,7 +64,7 @@ async def check_llm(info: AiModelCreator, trans: Trans):
                     yield json.dumps({"content": chunk.content}) + "\n"
 
         except ModelOptionConflict as error:
-            msg = trans("i18n_llm.model_option_conflict", option=error.option)
+            msg = trans(error.message_key, option=error.option)
             yield json.dumps({"error": msg}) + "\n"
         except Exception as e:
             SQLBotLogUtil.error(f"Error checking LLM: {e}")
@@ -132,12 +138,11 @@ async def query(
     return items
 
 
-@router.get("/{id}", response_model=AiModelEditDetail, summary=f"{PLACEHOLDER_PREFIX}system_model_query",
+@router.get("/{id}", response_model=AiModelEditor, summary=f"{PLACEHOLDER_PREFIX}system_model_query",
             description=f"{PLACEHOLDER_PREFIX}system_model_query")
 @require_permissions(permission=SqlbotPermission(role=['admin']))
 async def get_model_by_id(
         session: SessionDep,
-        trans: Trans,
         id: int = Path(description="ID")
 ):
     db_model = session.get(AiModelDetail, id)
@@ -161,15 +166,7 @@ async def get_model_by_id(
     data = AiModelDetail.model_validate(db_model).model_dump(exclude_unset=True)
     data.pop("config", None)
     data["config_list"] = config_list
-    if db_model.protocol != 1:
-        config = LLMConfig(
-            model_type="vllm",
-            model_name=db_model.base_model,
-            additional_params=model_options_from_form(config_list),
-        )
-        if config.ignores_streaming_option():
-            data["streaming_warning"] = trans("i18n_llm.model_streaming_required")
-    return AiModelEditDetail(**data)
+    return AiModelEditor(**data)
 
 
 def model_options_from_form(config_list: list[AiModelConfigItem]) -> dict:
@@ -177,7 +174,7 @@ def model_options_from_form(config_list: list[AiModelConfigItem]) -> dict:
     return {item.key: prepare_model_arg(item.val) for item in config_list}
 
 
-async def validate_model_options(info: AiModelCreator, trans: Trans) -> None:
+async def validated_model_options(info: AiModelCreator, trans: Trans) -> list[dict]:
     params = model_options_from_form(info.config_list)
     domain, key = info.api_domain, info.api_key
     # Save requests from the model editor carry encrypted endpoint and API key.
@@ -195,12 +192,21 @@ async def validate_model_options(info: AiModelCreator, trans: Trans) -> None:
     try:
         config.checked_options(saving=True)
     except ModelOptionConflict as error:
-        message_key = (
-            "i18n_llm.model_streaming_required"
-            if error.option == "streaming"
-            else "i18n_llm.model_option_conflict"
-        )
-        raise HTTPException(400, detail=trans(message_key, option=error.option)) from None
+        raise HTTPException(400, detail=trans(error.message_key, option=error.option)) from None
+
+    # Retain the editor rows and value types, but never store a duplicate API key.
+    rows = []
+    for item in info.config_list:
+        if item.key in {"api_key", "openai_api_key"}:
+            continue
+        row = item.model_dump(exclude_unset=True)
+        if item.key == "model_kwargs":
+            value = prepare_model_arg(item.val)
+            if isinstance(value, dict) and {"api_key", "openai_api_key"} & value.keys():
+                value = {key: val for key, val in value.items() if key not in {"api_key", "openai_api_key"}}
+                row["val"] = json.dumps(value) if isinstance(item.val, str) else value
+        rows.append(row)
+    return rows
 
 
 @router.post("", summary=f"{PLACEHOLDER_PREFIX}system_model_create",
@@ -212,9 +218,9 @@ async def add_model(
         creator: AiModelCreator,
         trans: Trans,
 ):
-    await validate_model_options(creator, trans)
+    config_list = await validated_model_options(creator, trans)
     data = creator.model_dump(exclude_unset=True)
-    data["config"] = json.dumps([item.model_dump(exclude_unset=True) for item in creator.config_list])
+    data["config"] = json.dumps(config_list)
     data.pop("config_list", None)
     detail = AiModelDetail.model_validate(data)
     detail.create_time = get_timestamp()
@@ -236,10 +242,10 @@ async def update_model(
         editor: AiModelEditor,
         trans: Trans,
 ):
-    await validate_model_options(editor, trans)
+    config_list = await validated_model_options(editor, trans)
     id = int(editor.id)
     data = editor.model_dump(exclude_unset=True)
-    data["config"] = json.dumps([item.model_dump(exclude_unset=True) for item in editor.config_list])
+    data["config"] = json.dumps(config_list)
     data.pop("config_list", None)
     db_model = session.get(AiModelDetail, id)
     # update_data = AiModelDetail.model_validate(data)
