@@ -25,6 +25,14 @@ class ModelOptionConflict(ValueError):
         self.option = option
         super().__init__(f"Advanced parameter conflicts with model configuration: {option}")
 
+    @property
+    def message_key(self) -> str:
+        if self.option.rsplit(".", 1)[-1] in {"api_key", "openai_api_key"}:
+            return "i18n_llm.model_credential_conflict"
+        if self.option == "streaming":
+            return "i18n_llm.model_streaming_required"
+        return "i18n_llm.model_option_conflict"
+
 
 class LLMConfig(BaseModel):
     """Base configuration class for large language models"""
@@ -54,51 +62,65 @@ class LLMConfig(BaseModel):
             hashable_params
         ))
 
+    @staticmethod
+    def fixed_option_fields() -> dict[str, str]:
+        return {
+            "model": "model_name",
+            "model_name": "model_name",
+            "base_url": "api_base_url",
+            "openai_api_base": "api_base_url",
+            "api_key": "api_key",
+            "openai_api_key": "api_key",
+        }
+
     def ignores_streaming_option(self) -> bool:
         if self.model_type != "vllm":
             return False
-        def requests_non_streaming(params: dict) -> bool:
-            for key in ("streaming", "stream"):
-                if key in params and str(params[key]).strip().lower() not in {
-                    "true", "1", "yes", "on", "t", "y"
-                }:
-                    return True
-            return any(
-                isinstance(params.get(key), dict) and requests_non_streaming(params[key])
-                for key in ("model_kwargs", "extra_body")
-            )
+        return any(
+            key in params and str(params[key]).strip().lower()
+            not in {"true", "1", "yes", "on", "t", "y"}
+            for params, _, _, keys in self.option_layers()
+            for key in keys
+        )
 
-        return requests_non_streaming(self.additional_params)
+    def option_layers(self):
+        # The SDK merges model_kwargs into constructor/request options, and
+        # extra_body into the HTTP payload. Objects inside that payload are opaque.
+        root = self.additional_params
+        kwargs = root.get("model_kwargs")
+        yield root, "", self.fixed_option_fields(), ("streaming", "stream")
+        if isinstance(kwargs, dict):
+            yield kwargs, "model_kwargs.", self.fixed_option_fields(), ("streaming", "stream")
+        for parent, prefix in ((root, ""), (kwargs, "model_kwargs.")):
+            body = parent.get("extra_body") if isinstance(parent, dict) else None
+            if isinstance(body, dict):
+                yield body, f"{prefix}extra_body.", {"model": "model_name"}, ("stream",)
 
     def checked_options(self, *, saving: bool = False) -> dict[str, Any]:
         if saving and self.ignores_streaming_option():
             raise ModelOptionConflict("streaming")
 
-        fixed = {
-            "model": self.model_name,
-            "model_name": self.model_name,
-            "base_url": self.api_base_url,
-            "openai_api_base": self.api_base_url,
-            "api_key": self.api_key or "Empty",
-            "openai_api_key": self.api_key or "Empty",
-        }
-
-        def clean(params: dict, prefix: str = "") -> dict:
-            options = dict(params)
-            if self.model_type == "vllm":
-                options.pop("streaming", None)
-                options.pop("stream", None)
-            for key, expected in fixed.items():
-                if key in options:
-                    if options[key] != expected:
+        options = dict(self.additional_params)
+        for params, prefix, fields, streaming_keys in self.option_layers():
+            cleaned = dict(params) if prefix else options
+            for key, field in fields.items():
+                if key in cleaned:
+                    expected = getattr(self, field)
+                    if field == "api_key":
+                        expected = expected or "Empty"
+                    if cleaned[key] != expected:
                         raise ModelOptionConflict(f"{prefix}{key}")
-                    del options[key]
-            for key in ("model_kwargs", "extra_body"):
-                if isinstance(options.get(key), dict):
-                    options[key] = clean(options[key], f"{prefix}{key}.")
-            return options
-
-        return clean(self.additional_params)
+                    del cleaned[key]
+            if self.model_type == "vllm":
+                for key in streaming_keys:
+                    cleaned.pop(key, None)
+            if prefix == "model_kwargs.":
+                options["model_kwargs"] = cleaned
+            elif prefix == "extra_body.":
+                options["extra_body"] = cleaned
+            elif prefix == "model_kwargs.extra_body.":
+                options["model_kwargs"]["extra_body"] = cleaned
+        return options
 
 
 class BaseLLM(ABC):
@@ -241,6 +263,6 @@ async def get_default_config(custom_model_id: Optional[int] = None, *, trans=Non
             config.checked_options()
         except ModelOptionConflict as error:
             raise SingleMessageError(
-                (trans or I18n()())("i18n_llm.model_option_conflict", option=error.option)
+                (trans or I18n()())(error.message_key, option=error.option)
             ) from None
         return config

@@ -640,48 +640,38 @@ test("option source label keeps clear of the selection check", async ({ page }) 
   ).toBeGreaterThanOrEqual(36);
 });
 
-test("connection check displays a warning split across response chunks", async ({ page }) => {
-  const warning = "vLLM 问数使用流式响应。关闭流式的高级参数未生效，请移除该参数。";
-  await page.addInitScript(({ warning }) => {
+test("a rejected streaming configuration stays open and skips connection check", async ({ page }) => {
+  const message = "vLLM 问数使用流式响应。关闭流式的高级参数未生效，请移除该参数。";
+  await page.addInitScript(() => {
     window.LicenseGenerator = { sqlbotEncrypt: (value) => value };
-    const fetchOriginal = window.fetch;
-    window.fetch = (url, options) => {
-      if (url !== "/api/system/aimodel/status") return fetchOriginal(url, options);
-      const encoder = new TextEncoder();
-      const chunks = ['{"warn', 'ing":' + JSON.stringify(warning) + '}\n{"content":"ok"}\n'];
-      return Promise.resolve(new Response(new ReadableStream({
-        async start(controller) {
-          for (const chunk of chunks) {
-            controller.enqueue(encoder.encode(chunk));
-            await new Promise((resolve) => setTimeout(resolve, 50));
-          }
-          controller.close();
-        },
-      })));
-    };
-  }, { warning });
-  await page.goto("/full.html");
-  await page.getByRole("button", { name: "编辑", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
-  await expect(page.getByText(warning, { exact: true })).toBeVisible();
-});
-
-test("editing a stored vLLM model shows the streaming warning before save", async ({ page }) => {
-  const warning = "vLLM 问数使用流式响应。关闭流式的高级参数未生效，请移除该参数。";
-  await page.addInitScript((streamingWarning) => {
     window.modelEditFixture = {
       protocol: 2,
-      config_list: [{ key: "streaming", val: false, name: "streaming" }],
-      streaming_warning: streamingWarning,
+      config_list: [{ key: "streaming", name: "streaming", val: false }],
     };
-  }, warning);
-  const writes = [];
+  });
+  const connectionChecks = [];
   page.on("request", (request) => {
-    if (["POST", "PUT"].includes(request.method())) writes.push(request.url());
+    if (new URL(request.url()).pathname === "/api/system/aimodel/status") {
+      connectionChecks.push(request.method());
+    }
+  });
+  await page.route("**/api/system/aimodel", async (route) => {
+    expect(route.request().method()).toBe("PUT");
+    expect(route.request().postDataJSON()).toMatchObject({
+      protocol: 2,
+      config_list: [{ key: "streaming", val: false }],
+    });
+    await route.fulfill({ status: 400, json: message });
   });
   await page.goto("/full.html");
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  await expect(page.getByText(warning, { exact: true })).toBeVisible();
-  expect(writes).toEqual([]);
+  const dialog = page.getByRole("dialog");
+  const rejected = page.waitForResponse(
+    (response) => response.request().method() === "PUT" && response.status() === 400,
+  );
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await rejected;
+  await expect(page.getByText(message, { exact: true })).toBeVisible();
+  await expect(dialog).toBeVisible();
+  expect(connectionChecks).toEqual([]);
 });

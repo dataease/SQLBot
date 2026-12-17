@@ -57,6 +57,7 @@
     "impact_confirmation_required": "受影響的工作空間已變更，請重新確認替代模型或暫停預設呼叫",
     "validate_error": "校驗失敗[{msg}]",
     "model_option_conflict": "進階參數 {option} 與模型設定衝突，請刪除該參數或使其與表單值一致。",
+    "model_credential_conflict": "進階參數 {option} 與模型憑證衝突，請移除該參數。",
     "model_streaming_required": "vLLM 問數使用串流回應。關閉串流的進階參數未生效，請移除該參數。",
     "delete_default_error": "無法刪除預設模型[{key}]！",
     "miss_default": "尚未設定預設大語言模型"
