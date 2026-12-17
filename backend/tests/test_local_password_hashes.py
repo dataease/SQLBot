@@ -609,6 +609,33 @@ def test_embedded_and_assistant_tokens_survive_hash_changes(environment, encode)
     assert e.client.get(endpoint, headers=initial).status_code == 401
 
 
+@pytest.mark.parametrize("assistant_id", [8, 0, None])
+def test_bearer_rejects_assistant_claim_before_user_lookup(
+    environment, monkeypatch, assistant_id
+):
+    account = seed(environment)
+    claims = {
+        "id": 2,
+        "account": account,
+        "oid": 1,
+        "pv": password_fingerprint(2, stored(environment)),
+    }
+    # Simulate verified claims without issuing a credential. Only the assistant marker changes.
+    monkeypatch.setattr(auth.jwt, "decode", lambda *args, **kwargs: claims.copy())
+    endpoint = "/api/v1/password-test/identity"
+    bearer = {settings.TOKEN_KEY: "Bearer fixture"}
+    response = environment.client.get(endpoint, headers=bearer)
+    assert response.status_code == 200
+    assert response.json() == {"uid": 2, "assistant_type": None}
+
+    lookup = AsyncMock(wraps=auth.get_user_info)
+    monkeypatch.setattr(auth, "get_user_info", lookup)
+    claims["assistant_id"] = assistant_id
+    response = environment.client.get(endpoint, headers=bearer)
+    assert response.status_code == 401
+    lookup.assert_not_called()
+
+
 def test_historical_admin_initialization_then_migration(environment, monkeypatch):
     e = environment
 

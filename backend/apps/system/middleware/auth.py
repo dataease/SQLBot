@@ -151,6 +151,8 @@ class TokenMiddleware(BaseHTTPMiddleware):
             payload = jwt.decode(
                 param, settings.SECRET_KEY, algorithms=[security.ALGORITHM]
             )
+            if "assistant_id" in payload:
+                return False, trans('i18n_permission.token_expired')
             token_data = TokenPayload(**payload)
             if not token_data.pv or token_data.id is None:
                 return False, trans('i18n_permission.token_expired')
