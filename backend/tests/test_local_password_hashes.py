@@ -48,7 +48,7 @@ from common.core.passwords import (
     verify_password,
     wrap_legacy_password,
 )
-from common.core.security import create_access_token
+from common.core.security import create_access_token, password_fingerprint
 from common.utils.crypto import (
     sqlbot_decrypt as real_decrypt,
     sqlbot_encrypt as real_encrypt,
@@ -208,11 +208,16 @@ def stored(env, uid=2):
         return s.get(UserModel, uid).password
 
 
-def headers(uid=2):
+def headers(e, uid=2):
     return {
         settings.TOKEN_KEY: "Bearer "
         + create_access_token(
-            {"id": uid, "account": "admin" if uid == 1 else f"audit{uid}", "oid": 1},
+            {
+                "id": uid,
+                "account": "admin" if uid == 1 else f"audit{uid}",
+                "oid": 1,
+                "pv": password_fingerprint(uid, stored(e, uid)),
+            },
             timedelta(minutes=5),
         )
     }
@@ -300,20 +305,21 @@ def test_modify_reset_and_permissions(environment, encode):
         e.client.put("/api/v1/user/pwd", json={"pwd": PWD, "new_pwd": NEW}).status_code
         == 401
     )
-    denied = e.client.patch("/api/v1/user/pwd/2", headers=headers())
+    original = headers(e)
+    denied = e.client.patch("/api/v1/user/pwd/2", headers=original)
     assert denied.status_code == 500
     assert "管理员" in denied.text or "admin" in denied.text.lower()
     assert stored(e) == before
     for old, new in [("Incorrect42!", NEW), (PWD, "weak")]:
         assert (
             e.client.put(
-                "/api/v1/user/pwd", headers=headers(), json={"pwd": old, "new_pwd": new}
+                "/api/v1/user/pwd", headers=original, json={"pwd": old, "new_pwd": new}
             ).status_code
             != 200
         )
         assert stored(e) == before
     response = e.client.put(
-        "/api/v1/user/pwd", headers=headers(), json={"pwd": PWD, "new_pwd": NEW}
+        "/api/v1/user/pwd", headers=original, json={"pwd": PWD, "new_pwd": NEW}
     )
     assert response.status_code == 200, response.text
     assert "password" not in response.text
@@ -321,13 +327,12 @@ def test_modify_reset_and_permissions(environment, encode):
     assert log_in(e, password=NEW).status_code == 200
     for _ in range(2):
         prev = stored(e)
-        response = e.client.patch("/api/v1/user/pwd/2", headers=headers(1))
+        response = e.client.patch("/api/v1/user/pwd/2", headers=headers(e, 1))
         assert response.status_code == 200, response.text
         assert stored(e) != prev
         assert stored(e).startswith("$argon2id$")
         assert verify_password(settings.DEFAULT_PWD, stored(e))
-    # Existing signed session still authenticates after credential replacement.
-    assert e.client.get("/api/v1/user/ws", headers=headers()).status_code == 200
+    assert e.client.get("/api/v1/user/ws", headers=original).status_code == 401
 
 
 def test_create_import_and_no_digest_response(environment):
@@ -335,7 +340,7 @@ def test_create_import_and_no_digest_response(environment):
     seed(e, uid=1)
     response = e.client.post(
         "/api/v1/user",
-        headers=headers(1),
+        headers=headers(e, 1),
         json={
             "account": "created",
             "name": "Created",
@@ -426,7 +431,9 @@ def test_concurrent_reset_is_not_overwritten(environment):
         s.execute(update(UserModel).where(UserModel.id == 2).values(password=reset))
         s.commit()
     with Session(e.db) as s:
-        user_crud.upgrade_password(session=s, user=old, password=PWD)
+        assert not asyncio.run(
+            user_crud.upgrade_password(session=s, user=old, password=PWD)
+        )
         s.commit()
     assert stored(e) == reset
 
@@ -785,10 +792,249 @@ def test_user_list_and_default_helpers_do_not_expose_digests(environment):
     e = environment
     seed(e, uid=1)
     seed(e, hash_password(PWD), uid=2)
-    response = e.client.get("/api/v1/user/pager/1/10", headers=headers(1))
+    response = e.client.get("/api/v1/user/pager/1/10", headers=headers(e, 1))
     # The existing route name is asserted rather than accepting a missing route.
     assert response.status_code == 200, response.text
     assert "password" not in response.text
     a, b = default_password_hash(), default_md5_pwd()
     assert a != b and a.startswith("$argon2id$") and b.startswith("$argon2id$")
     assert verify_md5pwd(settings.DEFAULT_PWD, a)
+
+
+@pytest.fixture
+def auth_cache(monkeypatch):
+    from fastapi_cache import FastAPICache
+    from fastapi_cache.backends.inmemory import InMemoryBackend
+
+    monkeypatch.setattr(settings, "CACHE_TYPE", "memory")
+    backend = InMemoryBackend()
+    backend._store = {}
+    state = vars(FastAPICache).copy()
+    FastAPICache.reset()
+    FastAPICache.init(backend)
+    try:
+        yield backend
+    finally:
+        for key, value in state.items():
+            if key.startswith("_") and not key.startswith("__"):
+                setattr(FastAPICache, key, value)
+
+
+def test_optional_cache_condition(auth_cache, monkeypatch):
+    from common.core.sqlbot_cache import cache, clear_cache
+
+    calls = []
+
+    @cache(namespace="test", cacheName="default", keyExpression="uid", expire=90)
+    async def original(uid):
+        calls.append(uid)
+        return len(calls)
+
+    @clear_cache(namespace="test", cacheName="default", keyExpression="uid")
+    async def invalidate(uid):
+        pass
+
+    @cache(
+        namespace="test",
+        cacheName="conditional",
+        keyExpression="uid",
+        condition=lambda value, uid, minimum: value >= minimum,
+    )
+    async def conditional(uid, minimum):
+        calls.append(uid)
+        return len(calls)
+
+    async def exercise():
+        assert await original(1) == await original(uid=1) == 1
+        ttl, _ = await auth_cache.get_with_ttl("test:default:1")
+        assert 0 < ttl <= 90
+        await invalidate(1)
+        assert await original(1) == 2
+        assert await conditional(1, 5) == 3  # rejected for storage
+        assert await conditional(1, 0) == 4
+        assert await conditional(1, 4) == 4
+        assert await conditional(1, 5) == 5  # rejected hit, refreshed once
+        assert await conditional(1, 5) == 5
+        assert await original(1) == 2
+        monkeypatch.setattr(settings, "CACHE_TYPE", "None")
+        assert await original(1) == 6
+        assert await conditional(1, 0) == 7
+
+    asyncio.run(exercise())
+
+
+def test_cached_session_revocation(environment, auth_cache):
+    from sqlalchemy import event
+    from fastapi import HTTPException
+
+    e = environment
+    seed(e, uid=1)
+    seed(e)
+    seed(e, uid=3)
+    endpoint = "/api/v1/user/info"
+
+    def access(h):
+        return e.client.get(endpoint, headers=h).status_code
+
+    def sign_in(password):
+        response = log_in(e, password=password)
+        assert response.status_code == 200
+        return {settings.TOKEN_KEY: "Bearer " + response.json()["access_token"]}
+
+    admin, other = headers(e, 1), headers(e, 3)
+    assert access(other) == 200
+    legacy_session = headers(e)
+    assert access(legacy_session) == 200  # legacy fingerprint must not be cached
+    first, second = sign_in(PWD), sign_in(PWD)
+    queries = []
+
+    def count(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            queries.append(statement)
+
+    event.listen(e.db, "before_cursor_execute", count)
+    try:
+        info = e.client.get(endpoint, headers=first)
+        assert info.status_code == 200
+        assert not {"pv", "password"}.intersection(info.json())
+        assert len(queries) == 2
+        queries.clear()
+        assert access(second) == 200
+        assert not queries
+    finally:
+        event.remove(e.db, "before_cursor_execute", count)
+    assert access(legacy_session) == 401
+    legacy = create_access_token({"id": 2, "oid": 1}, timedelta(minutes=5))
+    assert access({settings.TOKEN_KEY: "Bearer " + legacy}) == 401
+    assert (
+        e.client.put(
+            "/api/v1/user/pwd", headers=first, json={"pwd": PWD, "new_pwd": NEW}
+        ).status_code
+        == 200
+    )
+    assert access(first) == access(second) == 401
+    with Session(e.db) as session, pytest.raises(HTTPException) as denied:
+        mcp.get_user(session, first[settings.TOKEN_KEY].split()[1])
+    assert denied.value.status_code == 403
+    current = sign_in(NEW)
+    assert access(current) == 200
+    assert e.client.patch("/api/v1/user/pwd/2", headers=admin).status_code == 200
+    assert access(current) == 401
+    assert access(admin) == access(other) == 200
+    reset_session = headers(e)
+    assert access(reset_session) == 200
+    assert (
+        e.client.post(
+            "/api/v1/login/change-pwd",
+            json={"account": "audit2", "pwd": settings.DEFAULT_PWD, "new_pwd": NEW},
+        ).status_code
+        == 200
+    )
+    assert access(reset_session) == 401
+    assert access(current) == 401
+    assert access(sign_in(NEW)) == 200
+
+
+def test_invalidation_failure_rolls_back(environment, auth_cache, monkeypatch):
+    e = environment
+    seed(e, hash_password(PWD))
+    original = headers(e)
+    assert e.client.get("/api/v1/user/info", headers=original).status_code == 200
+    before = stored(e)
+    monkeypatch.setattr(
+        auth_cache, "clear", AsyncMock(side_effect=RuntimeError("cache down"))
+    )
+    response = e.client.put(
+        "/api/v1/user/pwd", headers=original, json={"pwd": PWD, "new_pwd": NEW}
+    )
+    assert response.status_code != 200
+    assert stored(e) == before
+    assert e.client.get("/api/v1/user/info", headers=original).status_code == 200
+
+
+@pytest.mark.skipif(
+    os.environ.get("SQLBOT_PASSWORD_TEST_PG") != "1",
+    reason="requires PostgreSQL row locks",
+)
+def test_cache_fill_serializes_with_password_update(environment, auth_cache):
+    from sqlalchemy.exc import OperationalError
+
+    e = environment
+    seed(e, hash_password(PWD))
+    # The reader holds its transaction through publication. A concurrent
+    # writer cannot invalidate first and then be overtaken by a stale fill.
+    with Session(e.db) as reader, Session(e.db) as writer:
+        asyncio.run(user_crud.get_user_info(session=reader, user_id=2, bearer=True))
+        writer.execute(text("SET LOCAL lock_timeout = '250ms'"))
+        with pytest.raises(OperationalError) as blocked:
+            writer.execute(
+                update(UserModel)
+                .where(UserModel.id == 2)
+                .values(password=hash_password(NEW))
+            )
+        assert blocked.value.orig.sqlstate == "55P03"
+    with Session(e.db) as writer, Session(e.db) as reader:
+        asyncio.run(
+            user_crud.save_password(
+                writer, writer.get(UserModel, 2), hash_password(NEW)
+            )
+        )
+        reader.execute(text("SET LOCAL lock_timeout = '250ms'"))
+        # API key and embedded profile reads must not wait on the password row.
+        profile = asyncio.run(user_crud.get_user_info(session=reader, user_id=2))
+        assert profile["user"]["id"] == 2
+        with pytest.raises(OperationalError) as blocked:
+            asyncio.run(user_crud.get_user_info(session=reader, user_id=2, bearer=True))
+        assert blocked.value.orig.sqlstate == "55P03"
+        writer.commit()
+    assert e.client.get("/api/v1/user/info", headers=headers(e)).status_code == 200
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_mcp_upgrade_without_web_cache(environment, auth_cache, monkeypatch, wrapped):
+    from fastapi_cache import FastAPICache
+
+    e = environment
+    old = legacy_md5(PWD)
+    seed(e, wrap_legacy_password(old) if wrapped else old)
+    endpoint = "/api/v1/user/info"
+    original = headers(e)
+    assert e.client.get(endpoint, headers=original).status_code == 200
+    assert not auth_cache._store
+    # Model the standalone MCP app, which does not run the Web lifespan.
+    with monkeypatch.context() as isolated:
+        isolated.setattr(FastAPICache, "_backend", None)
+        response = e.client.post(
+            "/api/v1/mcp/access_token", json={"username": "audit2", "password": PWD}
+        )
+        assert response.status_code == 200
+    fresh = {settings.TOKEN_KEY: "Bearer " + response.json()["access_token"]}
+    assert e.client.get(endpoint, headers=original).status_code == 401
+    assert e.client.get(endpoint, headers=fresh).status_code == 200
+
+
+def test_profile_cache_cannot_authorize_bearer(environment, auth_cache, monkeypatch):
+    e = environment
+    seed(e, hash_password(PWD))
+    with Session(e.db) as session:
+        profile = asyncio.run(user_crud.get_user_info(session=session, user_id=2))
+        assert profile["user"]["id"] == 2
+    original = headers(e)
+    endpoint = "/api/v1/user/info"
+    assert e.client.get(endpoint, headers=original).status_code == 200
+    with Session(e.db) as session:
+        asyncio.run(
+            user_crud.save_password(
+                session, session.get(UserModel, 2), hash_password(NEW)
+            )
+        )
+        session.commit()
+    with Session(e.db) as session:
+        profile = asyncio.run(user_crud.get_user_info(session=session, user_id=2))
+        assert profile["user"]["id"] == 2
+    # A profile-only hit must be rejected without any explicit eviction or retry.
+    monkeypatch.setattr(
+        user_crud, "clean_user_cache", AsyncMock(side_effect=AssertionError)
+    )
+    assert e.client.get(endpoint, headers=original).status_code == 401
+    assert e.client.get(endpoint, headers=headers(e)).status_code == 200

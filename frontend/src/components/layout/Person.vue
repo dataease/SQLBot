@@ -103,6 +103,11 @@ const openPersonal = () => {
 const openPwd = () => {
   dialogVisible.value = true
 }
+const onPasswordSaved = () => {
+  dialogVisible.value = false
+  userStore.clear()
+  router.replace(toLoginPage(''))
+}
 const closePwd = () => {
   dialogVisible.value = false
 }
@@ -220,7 +225,7 @@ const logout = async () => {
   </el-popover>
 
   <el-dialog v-model="dialogVisible" :title="t('user.upgrade_pwd.title')" width="600">
-    <pwd-form v-if="dialogVisible" ref="pwdFormRef" @pwd-saved="closePwd" />
+    <pwd-form v-if="dialogVisible" ref="pwdFormRef" @pwd-saved="onPasswordSaved" />
     <template #footer>
       <div class="dialog-footer">
         <el-button secondary @click="closePwd">{{ t('common.cancel') }}</el-button>

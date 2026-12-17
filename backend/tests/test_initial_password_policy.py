@@ -81,6 +81,8 @@ def context():
         ns,
     )
     load_function("backend/apps/system/crud/user.py", "check_pwd_format", ns)
+    ns["clean_user_cache"] = AsyncMock()
+    load_function("backend/apps/system/crud/user.py", "save_password", ns)
     policy_path = "backend/apps/system/crud/password_policy.py"
     if not (ROOT / policy_path).exists():
         policy_path = "backend/apps/system/api/login.py"
