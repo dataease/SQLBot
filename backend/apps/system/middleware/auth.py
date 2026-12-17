@@ -122,11 +122,11 @@ class TokenMiddleware(BaseHTTPMiddleware):
                     param, api_key_model.secret_key, algorithms=[security.ALGORITHM]
                 )
                 uid = api_key_model.uid
-                session_user = await get_user_info(session = session, user_id = uid)
-                if not session_user:
+                info = await get_user_info(session=session, user_id=uid)
+                if not info:
                     message = trans('i18n_not_exist', msg = trans('i18n_user.account'))
                     raise Exception(message)
-                session_user = UserInfoDTO.model_validate(session_user)
+                session_user = UserInfoDTO.model_validate(info["user"])
                 if session_user.status != 1:
                     message = trans('i18n_login.user_disable', msg = trans('i18n_concat_admin'))
                     raise Exception(message)
@@ -152,12 +152,13 @@ class TokenMiddleware(BaseHTTPMiddleware):
                 param, settings.SECRET_KEY, algorithms=[security.ALGORITHM]
             )
             token_data = TokenPayload(**payload)
+            if not token_data.pv or token_data.id is None:
+                return False, trans('i18n_permission.token_expired')
             with Session(engine) as session:
-                session_user = await get_user_info(session = session, user_id = token_data.id)
-                if not session_user:
-                    message = trans('i18n_not_exist', msg = trans('i18n_user.account'))
-                    raise Exception(message)
-                session_user = UserInfoDTO.model_validate(session_user)
+                info = await get_user_info(session=session, user_id=token_data.id, bearer=True)
+                if not info or not security.matches_fingerprint(token_data.pv, info["pv"]):
+                    return False, trans('i18n_permission.token_expired')
+                session_user = UserInfoDTO.model_validate(info["user"])
                 if session_user.status != 1:
                     message = trans('i18n_login.user_disable', msg = trans('i18n_concat_admin'))
                     raise Exception(message)
@@ -238,9 +239,10 @@ class TokenMiddleware(BaseHTTPMiddleware):
                 if not session_user:
                     message = trans('i18n_not_exist', msg = trans('i18n_user.account'))
                     raise Exception(message)
-                session_user = await get_user_info(session = session, user_id = session_user.id)
-
-                session_user = UserInfoDTO.model_validate(session_user)
+                info = await get_user_info(session=session, user_id=session_user.id)
+                if not info:
+                    return False, trans('i18n_permission.token_expired')
+                session_user = UserInfoDTO.model_validate(info["user"])
                 if session_user.status != 1:
                     message = trans('i18n_login.user_disable', msg = trans('i18n_concat_admin'))
                     raise Exception(message)

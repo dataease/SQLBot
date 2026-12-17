@@ -47,7 +47,8 @@ async def access_token(session: SessionDep, chat: ChatToken):
 
     if not user.oid or user.oid == 0:
         raise HTTPException(status_code=400, detail="No associated workspace, Please contact the administrator")
-    await run_in_threadpool(upgrade_password, session=session, user=user, password=chat.password)
+    if not await upgrade_password(session=session, user=user, password=chat.password):
+        raise HTTPException(status_code=400, detail="Incorrect account or password")
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     user_dict = user.to_dict()
     t = Token(access_token=create_access_token(
@@ -68,9 +69,11 @@ def get_user(session: SessionDep, token: str):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Could not validate credentials",
         )
-    # session_user = await get_user_info(session=session, user_id=token_data.id)
-
     db_user: UserModel = get_db_user(session=session, user_id=token_data.id)
+    if not db_user or not security.matches_fingerprint(
+        token_data.pv, security.password_fingerprint(db_user.id, db_user.password)
+    ):
+        raise HTTPException(status_code=403, detail="Could not validate credentials")
     session_user = UserInfoDTO.model_validate(db_user.model_dump())
     session_user.isAdmin = session_user.id == 1 and session_user.account == 'admin'
     session_user.language = 'zh-CN'
@@ -109,7 +112,8 @@ async def mcp_start(session: SessionDep, trans: Trans, chat: ChatStart):
 
         if not user.oid or user.oid == 0:
             raise HTTPException(status_code=400, detail="No associated workspace, Please contact the administrator")
-        await run_in_threadpool(upgrade_password, session=session, user=user, password=chat.password)
+        if not await upgrade_password(session=session, user=user, password=chat.password):
+            raise HTTPException(status_code=400, detail="Incorrect account or password")
         access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         user_dict = user.to_dict()
         t = Token(access_token=create_access_token(

@@ -1,3 +1,4 @@
+import hmac
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,15 @@ from common.core.passwords import (
 )
 
 ALGORITHM = "HS256"
+
+
+def password_fingerprint(user_id: int, stored: str) -> str:
+    message = f"sqlbot:password:v1:{user_id}:{stored}".encode()
+    return hmac.digest(settings.SECRET_KEY.encode(), message, "sha256").hex()
+
+
+def matches_fingerprint(claim: str | None, expected: str) -> bool:
+    return bool(claim and claim.isascii() and hmac.compare_digest(claim, expected))
 
 
 def create_access_token(data: dict | Any, expires_delta: timedelta) -> str:
