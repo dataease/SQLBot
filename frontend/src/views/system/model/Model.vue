@@ -87,21 +87,28 @@ const modelCheckHandler = async (item: any) => {
     checkTimeout = true
   }, 9000)
   let checkMsg = ''
-  while (true) {
-    if (checkTimeout) {
+  let pending = ''
+  const readLine = (line: string) => {
+    if (!line.trim()) return
+    const data = JSON.parse(line)
+    if (data.error) {
+      checkMsg += data.error
+    } else if (data.warning) {
+      ElMessage.warning(data.warning)
+    } else if (data.content) {
+      console.debug(data.content)
+    }
+  }
+  while (!checkTimeout) {
+    const { done, value } = await reader.read()
+    if (done) {
+      readLine(pending + decoder.decode())
       break
     }
-    const { done, value } = await reader.read()
-    if (done) break
-    const lines = decoder.decode(value).trim().split('\n')
-    for (const line of lines) {
-      const data = JSON.parse(line)
-      if (data.error) {
-        checkMsg += data.error
-      } else if (data.content) {
-        console.debug(data.content)
-      }
-    }
+    pending += decoder.decode(value, { stream: true })
+    const lines = pending.split('\n')
+    pending = lines.pop() || ''
+    lines.forEach(readLine)
   }
   if (!checkMsg) {
     return
@@ -193,7 +200,9 @@ const handleEditModel = (row: any) => {
   modelApi.query(row.id).then((res: any) => {
     modelConfigvVisible.value = true
     nextTick(() => {
-      modelFormRef.value.initForm({ ...res })
+      const { streaming_warning: streamingWarning, ...model } = res
+      modelFormRef.value.initForm(model)
+      if (streamingWarning) ElMessage.warning(streamingWarning)
     })
   })
 }

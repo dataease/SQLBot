@@ -1,18 +1,18 @@
 import json
 from typing import List, Union
 
-from fastapi import APIRouter, Path, Query, Body, Request
+from fastapi import APIRouter, Path, Query, Body, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlmodel import func, select, update, delete
 
-from apps.ai_model.model_factory import LLMConfig, LLMFactory
+from apps.ai_model.model_factory import LLMConfig, LLMFactory, ModelOptionConflict
 from apps.swagger.i18n import PLACEHOLDER_PREFIX
 from apps.system.crud.model_discovery import discover_models, ModelDiscoveryError
 from apps.system.crud.aimodel_manage import get_ai_model_list_by_workspace
 from apps.system.crud.workspace_model import resolve_model_id, get_model_impacts, apply_model_impact_resolutions
 from apps.system.schemas.workspace_model import ModelMappingUpdate, ModelImpactResolution, ModelImpact
 from apps.system.models.system_model import AiModelDetail, AiModelWorkspaceMapping, AiModelBrief
-from apps.system.schemas.ai_model_schema import AiModelConfigItem, AiModelCreator, AiModelEditor, AiModelGridItem, ModelDiscoveryRequest
+from apps.system.schemas.ai_model_schema import AiModelConfigItem, AiModelCreator, AiModelEditDetail, AiModelEditor, AiModelGridItem, ModelDiscoveryRequest
 from apps.system.schemas.permission import SqlbotPermission, require_permissions
 from common.core.deps import SessionDep, Trans, CurrentUser, CurrentAssistant
 from common.utils.crypto import sqlbot_decrypt
@@ -48,6 +48,8 @@ async def check_llm(info: AiModelCreator, trans: Trans):
                 additional_params=additional_params,
             )
             llm_instance = LLMFactory.create_llm(config)
+            if config.ignores_streaming_option():
+                yield json.dumps({"warning": trans("i18n_llm.model_streaming_required")}) + "\n"
             async for chunk in llm_instance.llm.astream("1+1=?"):
                 SQLBotLogUtil.info(chunk)
                 if chunk and isinstance(chunk, str):
@@ -55,6 +57,9 @@ async def check_llm(info: AiModelCreator, trans: Trans):
                 if chunk and isinstance(chunk, dict) and chunk.content:
                     yield json.dumps({"content": chunk.content}) + "\n"
 
+        except ModelOptionConflict as error:
+            msg = trans("i18n_llm.model_option_conflict", option=error.option)
+            yield json.dumps({"error": msg}) + "\n"
         except Exception as e:
             SQLBotLogUtil.error(f"Error checking LLM: {e}")
             error_msg = trans('i18n_llm.validate_error', msg=str(e))
@@ -127,11 +132,12 @@ async def query(
     return items
 
 
-@router.get("/{id}", response_model=AiModelEditor, summary=f"{PLACEHOLDER_PREFIX}system_model_query",
+@router.get("/{id}", response_model=AiModelEditDetail, summary=f"{PLACEHOLDER_PREFIX}system_model_query",
             description=f"{PLACEHOLDER_PREFIX}system_model_query")
 @require_permissions(permission=SqlbotPermission(role=['admin']))
 async def get_model_by_id(
         session: SessionDep,
+        trans: Trans,
         id: int = Path(description="ID")
 ):
     db_model = session.get(AiModelDetail, id)
@@ -155,7 +161,46 @@ async def get_model_by_id(
     data = AiModelDetail.model_validate(db_model).model_dump(exclude_unset=True)
     data.pop("config", None)
     data["config_list"] = config_list
-    return AiModelEditor(**data)
+    if db_model.protocol != 1:
+        config = LLMConfig(
+            model_type="vllm",
+            model_name=db_model.base_model,
+            additional_params=model_options_from_form(config_list),
+        )
+        if config.ignores_streaming_option():
+            data["streaming_warning"] = trans("i18n_llm.model_streaming_required")
+    return AiModelEditDetail(**data)
+
+
+def model_options_from_form(config_list: list[AiModelConfigItem]) -> dict:
+    # These DTOs always have key and val. Preserve their values as the saved reader does.
+    return {item.key: prepare_model_arg(item.val) for item in config_list}
+
+
+async def validate_model_options(info: AiModelCreator, trans: Trans) -> None:
+    params = model_options_from_form(info.config_list)
+    domain, key = info.api_domain, info.api_key
+    # Save requests from the model editor carry encrypted endpoint and API key.
+    if domain and not domain.startswith(("http://", "https://")):
+        domain = await sqlbot_decrypt(domain)
+        if key:
+            key = await sqlbot_decrypt(key)
+    config = LLMConfig(
+        model_type="openai" if info.protocol == 1 else "vllm",
+        model_name=info.base_model,
+        api_key=key,
+        api_base_url=domain,
+        additional_params=params,
+    )
+    try:
+        config.checked_options(saving=True)
+    except ModelOptionConflict as error:
+        message_key = (
+            "i18n_llm.model_streaming_required"
+            if error.option == "streaming"
+            else "i18n_llm.model_option_conflict"
+        )
+        raise HTTPException(400, detail=trans(message_key, option=error.option)) from None
 
 
 @router.post("", summary=f"{PLACEHOLDER_PREFIX}system_model_create",
@@ -164,8 +209,10 @@ async def get_model_by_id(
 @system_log(LogConfig(operation_type=OperationType.CREATE, module=OperationModules.AI_MODEL, result_id_expr="id"))
 async def add_model(
         session: SessionDep,
-        creator: AiModelCreator
+        creator: AiModelCreator,
+        trans: Trans,
 ):
+    await validate_model_options(creator, trans)
     data = creator.model_dump(exclude_unset=True)
     data["config"] = json.dumps([item.model_dump(exclude_unset=True) for item in creator.config_list])
     data.pop("config_list", None)
@@ -186,8 +233,10 @@ async def add_model(
     LogConfig(operation_type=OperationType.UPDATE, module=OperationModules.AI_MODEL, resource_id_expr="editor.id"))
 async def update_model(
         session: SessionDep,
-        editor: AiModelEditor
+        editor: AiModelEditor,
+        trans: Trans,
 ):
+    await validate_model_options(editor, trans)
     id = int(editor.id)
     data = editor.model_dump(exclude_unset=True)
     data["config"] = json.dumps([item.model_dump(exclude_unset=True) for item in editor.config_list])

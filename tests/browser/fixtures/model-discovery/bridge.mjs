@@ -16,8 +16,9 @@ export const request = {
     url === "/system/aimodel"
       ? [{ ...fixture }]
       : url === "/system/aimodel/1"
-        ? { ...fixture }
+        ? { ...fixture, ...window.modelEditFixture }
         : [],
+  put: async () => ({}),
   fetchStream: async (url, data, controller) =>
     fetch("/api" + url, {
       method: "POST",

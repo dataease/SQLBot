@@ -50,6 +50,7 @@ def validation():
     for name in ("AiModelItem", "AiModelConfigItem", "AiModelCreator"):
         load_symbol(schema, name, namespace)
     load_symbol("common/utils/utils.py", "prepare_model_arg", namespace)
+    load_symbol("apps/ai_model/model_factory.py", "ModelOptionConflict", namespace)
     load_symbol("apps/ai_model/model_factory.py", "LLMConfig", namespace)
 
     async def stream(_question):
@@ -102,7 +103,12 @@ def validation():
             assert isinstance(response, StreamingResponse)
             return [json.loads(chunk) async for chunk in response.body_iterator]
 
-        assert asyncio.run(consume()) == [{"content": "ok"}]
+        expected = [{"content": "ok"}]
+        if protocol == 2 and any(
+            row["key"] == "streaming" and row["val"] is False for row in rows
+        ):
+            expected.insert(0, {"warning": "i18n_llm.model_streaming_required"})
+        assert asyncio.run(consume()) == expected
         factory.create_llm.assert_called_once()
         return factory.create_llm.call_args.args[0].additional_params
 
@@ -196,7 +202,7 @@ def test_validation_resolves_constructor_option_conflicts(
 ):
     provider = Mock()
     params = {streaming_key: False, "temperature": 0}
-    params.update(dict.fromkeys(constructor_options, "configured-override"))
+    params.update(constructor_options)
 
     assert (
         validation(
@@ -304,3 +310,207 @@ def test_openai_stream_usage_reaches_provider_request(asynchronous, stream_usage
     assert "".join(chunk.content for chunk in chunks) == "ok"
     usage = [chunk.usage_metadata for chunk in chunks if chunk.usage_metadata]
     assert [item["total_tokens"] for item in usage] == ([3] if stream_usage else [])
+
+
+@pytest.fixture
+def real_vllm():
+    from langchain_community.llms import VLLMOpenAI
+
+    path = "apps/ai_model/model_factory.py"
+    ns = {
+        "BaseModel": BaseModel,
+        "Dict": dict,
+        "Optional": Optional,
+        "Any": Any,
+        "ABC": ABC,
+        "abstractmethod": abstractmethod,
+        "BaseChatModel": object,
+        "VLLMOpenAI": VLLMOpenAI,
+    }
+    for name in ("ModelOptionConflict", "LLMConfig", "BaseLLM", "OpenAIvLLM"):
+        load_symbol(path, name, ns)
+    return ns
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "model",
+        "base_url",
+        "api_key",
+        "model_kwargs.model",
+        "extra_body.model",
+        "model_kwargs.extra_body.model",
+    ],
+)
+def test_vllm_rejects_fixed_alias_before_constructor(real_vllm, field):
+    params = "different-synthetic-value"
+    for part in reversed(field.split(".")):
+        params = {part: params}
+    config = real_vllm["LLMConfig"](
+        model_type="vllm",
+        model_name="form-model",
+        api_key="form-key",
+        api_base_url="https://form.invalid/v1",
+        additional_params=params,
+    )
+    constructor = Mock()
+    real_vllm["VLLMOpenAI"] = constructor
+    with pytest.raises(real_vllm["ModelOptionConflict"]) as rejected:
+        real_vllm["OpenAIvLLM"](config)
+    assert rejected.value.option == field
+    assert "different-synthetic-value" not in str(rejected.value)
+    constructor.assert_not_called()
+
+
+def test_vllm_request_uses_form_fields_and_still_streams(real_vllm, monkeypatch):
+    import httpx
+    import openai
+
+    requests = []
+
+    def respond(request):
+        requests.append(
+            (
+                str(request.url),
+                request.headers["authorization"],
+                json.loads(request.content),
+            )
+        )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content='data: {"choices":[{"text":"ok","index":0,"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        sdk_client = openai.OpenAI
+        monkeypatch.setattr(
+            openai,
+            "OpenAI",
+            lambda **kwargs: sdk_client(**{**kwargs, "http_client": client}),
+        )
+        config = real_vllm["LLMConfig"](
+            model_type="vllm",
+            model_name="form-model",
+            api_key="form-key",
+            api_base_url="https://form.invalid/v1",
+            additional_params={
+                "model": "form-model",
+                "base_url": "https://form.invalid/v1",
+                "api_key": "form-key",
+                "temperature": 0,
+                "streaming": False,
+                "model_kwargs": {
+                    "extra_body": {"model": "form-model", "stream": False}
+                },
+            },
+        )
+        assert "".join(real_vllm["OpenAIvLLM"](config).llm.stream("hello")) == "ok"
+
+    assert len(requests) == 1
+    url, authorization, payload = requests[0]
+    assert url == "https://form.invalid/v1/completions"
+    assert authorization == "Bearer form-key"
+    assert payload["model"] == "form-model"
+    assert payload["stream"] is True
+    assert payload["temperature"] == 0
+    assert config.additional_params["model_kwargs"]["extra_body"]["stream"] is False
+
+
+@pytest.mark.parametrize(
+    "alias, value, expected",
+    [
+        ("base_url", "https://form.invalid/v1", None),
+        ("base_url", "", "i18n_llm.model_option_conflict"),
+        ("base_url", None, "i18n_llm.model_option_conflict"),
+        ("temperature", None, None),
+        ("api_key", "form-key", None),
+        ("api_key", "different-synthetic-key", "i18n_llm.model_option_conflict"),
+        ("streaming", "false", "i18n_llm.model_streaming_required"),
+    ],
+)
+def test_save_validates_against_decrypted_form_options(
+    real_vllm, alias, value, expected
+):
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    ns = dict(
+        real_vllm,
+        AiModelCreator=object,
+        AiModelConfigItem=object,
+        Trans=object,
+        HTTPException=HTTPException,
+        sqlbot_decrypt=AsyncMock(side_effect=["https://form.invalid/v1", "form-key"]),
+    )
+    load_symbol("common/utils/utils.py", "prepare_model_arg", ns)
+    load_symbol("apps/system/api/aimodel.py", "model_options_from_form", ns)
+    validate = load_symbol("apps/system/api/aimodel.py", "validate_model_options", ns)
+    info = SimpleNamespace(
+        protocol=2,
+        base_model="form-model",
+        api_domain="encrypted-domain",
+        api_key="encrypted-key",
+        config_list=[SimpleNamespace(key=alias, val=value)],
+    )
+    if expected is None:
+        asyncio.run(validate(info, lambda key, **_: key))
+    else:
+        with pytest.raises(HTTPException) as rejected:
+            asyncio.run(validate(info, lambda key, **_: key))
+        assert rejected.value.status_code == 400
+        assert rejected.value.detail == expected
+    assert info.api_key == "encrypted-key"
+    assert info.api_domain == "encrypted-domain"
+
+
+@pytest.mark.parametrize(
+    "protocol, param, value, expected",
+    [
+        (2, "streaming", False, "i18n_llm.model_streaming_required"),
+        (
+            2,
+            "model_kwargs",
+            '{"extra_body":{"stream":false}}',
+            "i18n_llm.model_streaming_required",
+        ),
+        (2, "streaming", True, None),
+        (1, "streaming", False, None),
+    ],
+)
+def test_model_edit_details_warn_before_save(
+    real_vllm, protocol, param, value, expected
+):
+    from unittest.mock import AsyncMock
+
+    row = SimpleNamespace(
+        api_key="",
+        api_domain="",
+        protocol=protocol,
+        base_model="test",
+        config=json.dumps([{"key": param, "val": value, "name": param}]),
+    )
+    ns = dict(
+        real_vllm,
+        SessionDep=object,
+        Trans=object,
+        Path=lambda **_: 1,
+        List=list,
+        AiModelConfigItem=SimpleNamespace,
+        AiModelEditDetail=SimpleNamespace,
+        AiModelDetail=SimpleNamespace(
+            model_validate=lambda item: SimpleNamespace(
+                model_dump=lambda **_: vars(item).copy()
+            )
+        ),
+        sqlbot_decrypt=AsyncMock(),
+        json=json,
+    )
+    load_symbol("common/utils/utils.py", "prepare_model_arg", ns)
+    load_symbol("apps/system/api/aimodel.py", "model_options_from_form", ns)
+    read = load_symbol("apps/system/api/aimodel.py", "get_model_by_id", ns)
+    result = asyncio.run(read(SimpleNamespace(get=lambda *_: row), lambda key: key, 1))
+    assert getattr(result, "streaming_warning", None) == expected
+    assert result.config_list[0].val == value
