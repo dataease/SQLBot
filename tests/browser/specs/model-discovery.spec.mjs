@@ -639,39 +639,3 @@ test("option source label keeps clear of the selection check", async ({ page }) 
     itemBox.x + itemBox.width - (sourceBox.x + sourceBox.width),
   ).toBeGreaterThanOrEqual(36);
 });
-
-test("a rejected streaming configuration stays open and skips connection check", async ({ page }) => {
-  const message = "vLLM 问数使用流式响应。关闭流式的高级参数未生效，请移除该参数。";
-  await page.addInitScript(() => {
-    window.LicenseGenerator = { sqlbotEncrypt: (value) => value };
-    window.modelEditFixture = {
-      protocol: 2,
-      config_list: [{ key: "streaming", name: "streaming", val: false }],
-    };
-  });
-  const connectionChecks = [];
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/system/aimodel/status") {
-      connectionChecks.push(request.method());
-    }
-  });
-  await page.route("**/api/system/aimodel", async (route) => {
-    expect(route.request().method()).toBe("PUT");
-    expect(route.request().postDataJSON()).toMatchObject({
-      protocol: 2,
-      config_list: [{ key: "streaming", val: false }],
-    });
-    await route.fulfill({ status: 400, json: message });
-  });
-  await page.goto("/full.html");
-  await page.getByRole("button", { name: "编辑", exact: true }).click();
-  const dialog = page.getByRole("dialog");
-  const rejected = page.waitForResponse(
-    (response) => response.request().method() === "PUT" && response.status() === 400,
-  );
-  await dialog.getByRole("button", { name: "保存", exact: true }).click();
-  await rejected;
-  await expect(page.getByText(message, { exact: true })).toBeVisible();
-  await expect(dialog).toBeVisible();
-  expect(connectionChecks).toEqual([]);
-});

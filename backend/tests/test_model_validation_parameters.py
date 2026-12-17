@@ -275,7 +275,9 @@ def test_connection_rejects_fixed_option_conflicts(
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("stream_usage", [False, True])
+@pytest.mark.parametrize(
+    "stream_usage", [False, True, pytest.param(None, id="default")]
+)
 def test_openai_stream_usage_reaches_provider_request(
     asynchronous, stream_usage, real_adapters
 ):
@@ -316,6 +318,9 @@ def test_openai_stream_usage_reaches_provider_request(
             200, headers={"content-type": "text/event-stream"}, content=body
         )
 
+    usage_options = {} if stream_usage is None else {"stream_usage": stream_usage}
+    expected_usage = True if stream_usage is None else stream_usage
+
     def make_model(**client_options):
         config = real_adapters["LLMConfig"](
             model_type="openai",
@@ -323,7 +328,7 @@ def test_openai_stream_usage_reaches_provider_request(
             api_key="test-key",
             api_base_url="https://example.test/v1",
             additional_params={
-                "stream_usage": stream_usage,
+                **usage_options,
                 "temperature": 0,
                 "extra_body": {"model_kwargs": {"model": "aux-model"}},
                 **client_options,
@@ -351,11 +356,11 @@ def test_openai_stream_usage_reaches_provider_request(
     assert requests[0]["model_kwargs"] == {"model": "aux-model"}
     assert (
         requests[0].get("stream_options", {}).get("include_usage", False)
-        is stream_usage
+        is expected_usage
     )
     assert "".join(chunk.content for chunk in chunks) == "ok"
     usage = [chunk.usage_metadata for chunk in chunks if chunk.usage_metadata]
-    assert [item["total_tokens"] for item in usage] == ([3] if stream_usage else [])
+    assert [item["total_tokens"] for item in usage] == ([3] if expected_usage else [])
 
 
 @pytest.fixture
@@ -525,6 +530,7 @@ def test_save_does_not_persist_equal_credential_aliases(save_namespace, entry):
     assert json.loads(rows[1]["val"]) == {"stream_usage": False}
 
 
+@pytest.mark.parametrize("entry", ["add_model", "update_model"])
 @pytest.mark.parametrize(
     "key, value, expected",
     [
@@ -534,11 +540,12 @@ def test_save_does_not_persist_equal_credential_aliases(save_namespace, entry):
     ],
 )
 def test_conflicting_options_are_rejected_before_save(
-    save_namespace, key, value, expected
+    save_namespace, entry, key, value, expected
 ):
     from fastapi import HTTPException
 
     info = SimpleNamespace(
+        id=7,
         protocol=2,
         base_model="form-model",
         api_domain="encrypted-domain",
@@ -546,8 +553,11 @@ def test_conflicting_options_are_rejected_before_save(
         config_list=[SimpleNamespace(key=key, val=value)],
     )
     session = Mock()
+    row = session.get.return_value
     with pytest.raises(HTTPException) as rejected:
-        asyncio.run(save_namespace["add_model"](session, info, lambda key, **_: key))
+        asyncio.run(save_namespace[entry](session, info, lambda key, **_: key))
     assert rejected.value.status_code == 400
     assert rejected.value.detail == expected
+    row.sqlmodel_update.assert_not_called()
     session.add.assert_not_called()
+    session.commit.assert_not_called()
