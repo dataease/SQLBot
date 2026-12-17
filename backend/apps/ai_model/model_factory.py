@@ -20,6 +20,12 @@ from langchain_openai import AzureChatOpenAI
 
 # from langchain_community.llms import Tongyi, VLLM
 
+class ModelOptionConflict(ValueError):
+    def __init__(self, option: str):
+        self.option = option
+        super().__init__(f"Advanced parameter conflicts with model configuration: {option}")
+
+
 class LLMConfig(BaseModel):
     """Base configuration class for large language models"""
     model_id: Optional[int] = None
@@ -48,6 +54,52 @@ class LLMConfig(BaseModel):
             hashable_params
         ))
 
+    def ignores_streaming_option(self) -> bool:
+        if self.model_type != "vllm":
+            return False
+        def requests_non_streaming(params: dict) -> bool:
+            for key in ("streaming", "stream"):
+                if key in params and str(params[key]).strip().lower() not in {
+                    "true", "1", "yes", "on", "t", "y"
+                }:
+                    return True
+            return any(
+                isinstance(params.get(key), dict) and requests_non_streaming(params[key])
+                for key in ("model_kwargs", "extra_body")
+            )
+
+        return requests_non_streaming(self.additional_params)
+
+    def checked_options(self, *, saving: bool = False) -> dict[str, Any]:
+        if saving and self.ignores_streaming_option():
+            raise ModelOptionConflict("streaming")
+
+        fixed = {
+            "model": self.model_name,
+            "model_name": self.model_name,
+            "base_url": self.api_base_url,
+            "openai_api_base": self.api_base_url,
+            "api_key": self.api_key or "Empty",
+            "openai_api_key": self.api_key or "Empty",
+        }
+
+        def clean(params: dict, prefix: str = "") -> dict:
+            options = dict(params)
+            if self.model_type == "vllm":
+                options.pop("streaming", None)
+                options.pop("stream", None)
+            for key, expected in fixed.items():
+                if key in options:
+                    if options[key] != expected:
+                        raise ModelOptionConflict(f"{prefix}{key}")
+                    del options[key]
+            for key in ("model_kwargs", "extra_body"):
+                if isinstance(options.get(key), dict):
+                    options[key] = clean(options[key], f"{prefix}{key}.")
+            return options
+
+        return clean(self.additional_params)
+
 
 class BaseLLM(ABC):
     """Abstract base class for large language models"""
@@ -70,7 +122,7 @@ class BaseLLM(ABC):
 class OpenAIvLLM(BaseLLM):
     def _init_llm(self) -> VLLMOpenAI:
         options = {
-            **self.config.additional_params,
+            **self.config.checked_options(),
             "openai_api_key": self.config.api_key or 'Empty',
             "openai_api_base": self.config.api_base_url,
             "model_name": self.config.model_name,
@@ -102,7 +154,7 @@ class OpenAILLM(BaseLLM):
     def _init_llm(self) -> BaseChatModel:
         options = {
             "stream_usage": True,
-            **self.config.additional_params,
+            **self.config.checked_options(),
             "model": self.config.model_name,
             "api_key": self.config.api_key or 'Empty',
             "base_url": self.config.api_base_url,
@@ -177,7 +229,7 @@ async def get_default_config(custom_model_id: Optional[int] = None, *, trans=Non
                 db_model.api_key = await sqlbot_decrypt(db_model.api_key)
 
         # 构造 LLMConfig
-        return LLMConfig(
+        config = LLMConfig(
             model_id=db_model.id,
             model_type="openai" if db_model.protocol == 1 else "vllm",
             model_name=db_model.base_model,
@@ -185,3 +237,10 @@ async def get_default_config(custom_model_id: Optional[int] = None, *, trans=Non
             api_base_url=db_model.api_domain,
             additional_params=additional_params,
         )
+        try:
+            config.checked_options()
+        except ModelOptionConflict as error:
+            raise SingleMessageError(
+                (trans or I18n()())("i18n_llm.model_option_conflict", option=error.option)
+            ) from None
+        return config

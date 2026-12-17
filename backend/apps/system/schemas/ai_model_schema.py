@@ -29,6 +29,10 @@ class AiModelCreator(AiModelItem):
 class AiModelEditor(AiModelCreator, BaseCreatorDTO):
     pass
 
+class AiModelEditDetail(AiModelEditor):
+    streaming_warning: str | None = None
+
+
 class ModelDiscoveryRequest(BaseModel):
     api_domain: str = Field(max_length=2048)
     api_key: SecretStr = Field(default=SecretStr(""))
