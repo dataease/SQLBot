@@ -481,24 +481,6 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     return exec_sql(ds, sql, True, is_preview=True)
 
 
-def fieldEnum(session: SessionDep, ds_id: int, id: int):
-    # Bind every link to the datasource authorized by the route decorator.
-    field = session.query(CoreField).filter(CoreField.id == id, CoreField.ds_id == ds_id).first()
-    if field is None:
-        return []
-    table = session.query(CoreTable).filter(CoreTable.id == field.table_id, CoreTable.ds_id == ds_id).first()
-    if table is None:
-        return []
-    ds = session.query(CoreDatasource).filter(CoreDatasource.id == table.ds_id).first()
-    if ds is None:
-        return []
-
-    db = DB.get_db(ds.type)
-    sql = f"""SELECT DISTINCT {db.prefix}{field.field_name}{db.suffix} FROM {db.prefix}{table.table_name}{db.suffix}"""
-    res = exec_sql(ds, sql, True)
-    return [item.get(res.get('fields')[0]) for item in res.get('data')]
-
-
 def updateNum(session: SessionDep, ds: CoreDatasource):
     if ds.type == 'excel':
         all_tables = json.loads(aes_decrypt(ds.configuration)).get('sheets')

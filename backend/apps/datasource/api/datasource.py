@@ -28,7 +28,7 @@ from common.core.config import settings
 from common.core.deps import SessionDep, CurrentUser, Trans
 from common.utils.utils import SQLBotLogUtil, safe_upload_name
 from ..crud.datasource import get_datasource_list, check_status, create_ds, update_ds, delete_ds, getTables, getFields, \
-    update_table_and_fields, getTablesByDs, chooseTables, preview, updateTable, updateField, get_ds, fieldEnum, \
+    update_table_and_fields, getTablesByDs, chooseTables, preview, updateTable, updateField, get_ds, \
     check_status_by_id, sync_single_fields, seal_browser_configuration
 from ..crud.field import get_fields_by_table_id
 from ..crud.table import get_tables_by_ds_id
@@ -316,16 +316,6 @@ async def preview_data(session: SessionDep, trans: Trans, current_user: CurrentU
             if status:
                 SQLBotLogUtil.error(f"Preview failed: {e}")
                 raise HTTPException(status_code=500, detail=f'Preview Failed: {e.args}')
-
-    return await asyncio.to_thread(inner)
-
-
-# not used
-@router.post("/fieldEnum/{ds_id}/{id}", include_in_schema=False)
-@require_permissions(permission=SqlbotPermission(type='ds', keyExpression="ds_id"))
-async def field_enum(session: SessionDep, ds_id: int, id: int):
-    def inner():
-        return fieldEnum(session, ds_id, id)
 
     return await asyncio.to_thread(inner)
 
