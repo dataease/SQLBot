@@ -26,6 +26,7 @@ from sqlbot_xpack.custom_prompt.curd.custom_prompt import find_custom_prompts
 from sqlbot_xpack.custom_prompt.models.custom_prompt_model import CustomPromptTypeEnum
 from sqlbot_xpack.license.license_manage import SQLBotLicenseUtil
 from sqlglot import exp
+from sqlglot.optimizer.scope import traverse_scope
 from sqlmodel import Session
 
 from apps.ai_model.model_factory import LLMConfig, LLMFactory, get_default_config
@@ -75,23 +76,26 @@ i18n = I18n()
 
 
 def extract_tables_from_sql(sql: str, ds_type: str = None) -> set:
-    """从 SQL 中提取真实表名（排除 CTE 别名）"""
+    """从 SQL 中提取真实表名（排除 CTE 引用）"""
     tables = set()
     dialect = get_sqlglot_dialect(ds_type)
     try:
         statements = sqlglot.parse(sql, dialect=dialect)
         for stmt in statements:
             if stmt:
-                # 收集 CTE 别名，排除嵌套 CTE
-                cte_names = set()
-                for cte in stmt.find_all(exp.CTE):
-                    if cte.alias:
-                        cte_names.add(cte.alias)
+                # 只排除在所在作用域内可见的 CTE 引用；带 schema/catalog 的表名不会是 CTE，
+                # 同名的 CTE 不能遮蔽真实表
+                cte_refs = set()
+                for scope in traverse_scope(stmt):
+                    for table in scope.tables:
+                        if not table.db and not table.catalog and table.name in scope.cte_sources:
+                            cte_refs.add(id(table))
                 for table in stmt.find_all(exp.Table):
-                    if table.name and table.name not in cte_names:
+                    if table.name and id(table) not in cte_refs:
                         tables.add(table.name)
     except Exception:
-        pass
+        # 解析失败时不返回部分结果，调用方会拒绝执行
+        return set()
     return tables
 
 

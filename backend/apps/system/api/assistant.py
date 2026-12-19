@@ -118,12 +118,12 @@ async def info(request: Request, response: Response, session: SessionDep, trans:
         assistantDict, expires_delta=access_token_expires
     )
 
-    result = db_model.model_dump()
+    result = db_model.model_dump(exclude={"app_secret"})
     result["token"] = access_token
     return result
 
 
-@router.get("/app/{appId}", include_in_schema=False)
+@router.get("/app/{appId}", include_in_schema=False, response_model_exclude={"app_secret"})
 async def getApp(request: Request, response: Response, session: SessionDep, trans: Trans, appId: str) -> AssistantModel:
     if not appId:
         raise Exception('miss assistant appId')

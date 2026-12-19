@@ -28,7 +28,7 @@ from common.core.config import settings
 from common.core.deps import SessionDep, CurrentUser, Trans
 from common.utils.utils import SQLBotLogUtil, safe_upload_name
 from ..crud.datasource import get_datasource_list, check_status, create_ds, update_ds, delete_ds, getTables, getFields, \
-    update_table_and_fields, getTablesByDs, chooseTables, preview, updateTable, updateField, get_ds, fieldEnum, \
+    update_table_and_fields, getTablesByDs, chooseTables, preview, updateTable, updateField, get_ds, \
     check_status_by_id, sync_single_fields, seal_browser_configuration
 from ..crud.field import get_fields_by_table_id
 from ..crud.table import get_tables_by_ds_id
@@ -186,7 +186,7 @@ async def delete(session: SessionDep, id: int = Path(..., description=f"{PLACEHO
 @router.post("/getTables/{id}", response_model=List[TableSchemaResponse], summary=f"{PLACEHOLDER_PREFIX}ds_get_tables")
 @require_permissions(permission=SqlbotPermission(type='ds', keyExpression="id"))
 async def get_tables(session: SessionDep, id: int = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_id")):
-    return getTables(session, id)
+    return await asyncio.to_thread(getTables, session, id)
 
 
 @router.post("/getTablesByConf", response_model=List[TableSchemaResponse], summary=f"{PLACEHOLDER_PREFIX}ds_get_tables")
@@ -235,7 +235,7 @@ async def get_schema_by_conf(session: SessionDep, trans: Trans, user: CurrentUse
 async def get_fields(session: SessionDep,
                      id: int = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_id"),
                      table_name: str = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_table_name")):
-    return getFields(session, id, table_name)
+    return await asyncio.to_thread(getFields, session, id, table_name)
 
 
 @router.post("/syncFields/{ds_id}/{id}", response_model=None, summary=f"{PLACEHOLDER_PREFIX}ds_sync_fields")
@@ -243,7 +243,7 @@ async def get_fields(session: SessionDep,
 async def sync_fields(session: SessionDep, trans: Trans,
                       ds_id: int = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_id"),
                       id: int = Path(..., description=f"{PLACEHOLDER_PREFIX}ds_table_id")):
-    return sync_single_fields(session, trans, ds_id, id)
+    return await asyncio.to_thread(sync_single_fields, session, trans, ds_id, id)
 
 
 from pydantic import BaseModel
@@ -316,16 +316,6 @@ async def preview_data(session: SessionDep, trans: Trans, current_user: CurrentU
             if status:
                 SQLBotLogUtil.error(f"Preview failed: {e}")
                 raise HTTPException(status_code=500, detail=f'Preview Failed: {e.args}')
-
-    return await asyncio.to_thread(inner)
-
-
-# not used
-@router.post("/fieldEnum/{ds_id}/{id}", include_in_schema=False)
-@require_permissions(permission=SqlbotPermission(type='ds', keyExpression="ds_id"))
-async def field_enum(session: SessionDep, ds_id: int, id: int):
-    def inner():
-        return fieldEnum(session, id)
 
     return await asyncio.to_thread(inner)
 
@@ -476,8 +466,15 @@ t_sheet = "数据表列表"
 t_s_col = "Sheet名称"
 t_n_col = "表名"
 t_c_col = "表备注"
+t_comment_snapshot = "__sqlbot_impala_comment_v1"
 f_n_col = "字段名"
 f_c_col = "字段备注"
+
+
+def _comment_snapshot(ds_id, name, comment):
+    # Bind the exported text to the original table, even if rows are reordered.
+    value = json.dumps([ds_id, name, comment or ''], ensure_ascii=False)
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
 @router.get("/exportDsSchema/{id}", response_model=None, summary=f"{PLACEHOLDER_PREFIX}ds_export_ds_schema")
@@ -516,7 +513,10 @@ async def export_ds_schema(session: SessionDep, id: int = Path(..., description=
             for index, table in enumerate(tables):
                 df1['c0'].append(f"Sheet{index}")
                 df1['c1'].append(table.table_name)
-                df1['c2'].append(table.custom_comment)
+                comment = table.custom_comment
+                if ds.type == 'impala' and not (comment or '').strip():
+                    comment = table.table_comment
+                df1['c2'].append(comment)
 
                 fields = session.query(CoreField).filter(CoreField.table_id == table.id).order_by(
                     CoreField.field_index.asc()).all()
@@ -529,11 +529,20 @@ async def export_ds_schema(session: SessionDep, id: int = Path(..., description=
         # build dataframe and export
         output = io.BytesIO()
 
-        with (pd.ExcelWriter(output, engine='xlsxwriter') as writer):
+        # Metadata is text, including comments that begin with '='.
+        with pd.ExcelWriter(output, engine='xlsxwriter',
+                            engine_kwargs={'options': {'strings_to_formulas': False}}) as writer:
             for index, df in enumerate(df_list):
                 if index == 0:
-                    pd.DataFrame({df['c0_h']: df['c0'], df['c1_h']: df['c1'], df['c2_h']: df['c2']}
-                                 ).to_excel(writer, sheet_name=df['sheet'], index=False)
+                    columns = {df['c0_h']: df['c0'], df['c1_h']: df['c1'], df['c2_h']: df['c2']}
+                    if id and ds.type == 'impala':
+                        columns[t_comment_snapshot] = [
+                            _comment_snapshot(id, name, text)
+                            for name, text in zip(df['c1'], df['c2'], strict=True)
+                        ]
+                    pd.DataFrame(columns).to_excel(writer, sheet_name=df['sheet'], index=False)
+                    if t_comment_snapshot in columns:
+                        writer.sheets[df['sheet']].set_column(3, 3, None, None, {'hidden': True})
                 else:
                     pd.DataFrame({df['c1_h']: df['c1'], df['c2_h']: df['c2']}).to_excel(writer, sheet_name=df['sheet'],
                                                                                         index=False)
@@ -593,19 +602,26 @@ async def upload_ds_schema(trans: Trans, session: SessionDep,
         changed_ids = []
         if table_sheet:
             names = [table[t_n_col] for table in table_sheet]
-            changed_ids = session.query(CoreTable.id).filter(
+            records = session.query(CoreTable).filter(
                 CoreTable.ds_id == id, CoreTable.table_name.in_(names)).all()
-            changed_ids = [row[0] for row in changed_ids]
+            changed_ids = [row.id for row in records]
             invalidate_metadata(session, id, changed_ids)
 
-        # get data and update
-        # update table comment
-        if table_sheet and len(table_sheet) > 0:
+            by_name = {row.table_name: row for row in records}
+            ds_type = session.query(CoreDatasource.type).filter(CoreDatasource.id == id).scalar()
             for table in table_sheet:
                 sheet_table_map[table[t_s_col]] = table[t_n_col]
-                session.query(CoreTable).filter(
-                    and_(CoreTable.ds_id == id, CoreTable.table_name == table[t_n_col])).update(
-                    {'custom_comment': table[t_c_col]})
+                record = by_name.get(table[t_n_col])
+                if record is None:
+                    continue
+                if ds_type == 'impala':
+                    # The source or a manual override may have changed since export.
+                    if table.get(t_comment_snapshot) == _comment_snapshot(id, record.table_name, table[t_c_col]):
+                        continue
+                    # Also accept older three-column exports and hand-written templates.
+                    if not (record.custom_comment or '').strip() and table[t_c_col] == record.table_comment:
+                        continue
+                record.custom_comment = table[t_c_col]
 
         # update field comment
         if field_sheets and len(field_sheets) > 0:
@@ -715,7 +731,7 @@ async def import_to_db(session: SessionDep, trans: Trans, import_req: ImportRequ
                 output = StringIO()
                 df.to_csv(output, sep='\t', header=False, index=False, na_rep='\\N')
 
-                query = sql.SQL("COPY {} FROM STDIN WITH CSV DELIMITER E'\t'").format(
+                query = sql.SQL("COPY {} FROM STDIN WITH CSV DELIMITER E'\t' NULL '\\N'").format(
                     sql.Identifier(table_name)
                 )
                 cursor.copy_expert(sql=query.as_string(cursor.connection), file=output)

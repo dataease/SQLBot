@@ -1,7 +1,7 @@
 import re
 from fastapi_cache import FastAPICache
 from functools import partial, wraps
-from typing import Optional, Any, Dict, Tuple
+from typing import Callable, Optional, Any, Dict, Tuple
 from inspect import signature
 from common.core.config import settings
 from common.utils.utils import SQLBotLogUtil
@@ -59,6 +59,7 @@ def cache(
     *,
     cacheName: str,  # 必须提供cacheName
     keyExpression: Optional[str] = None,
+    condition: Optional[Callable[..., bool]] = None,
 ):
     def decorator(func):
         # 预先生成key builder
@@ -80,6 +81,27 @@ def cache(
                 kwargs=kwargs
             )
             
+            if condition is not None:
+                # condition(value, *args, **kwargs) gates both reuse and publication.
+                # A rejected fresh value still belongs to the current caller.
+                backend = FastAPICache.get_backend()
+                coder = FastAPICache.get_coder()
+                try:
+                    raw = await backend.get(cache_key)
+                    value = coder.decode(raw) if raw is not None else None
+                except Exception:
+                    SQLBotLogUtil.warning("Conditional cache read failed")
+                    return await func(*args, **kwargs)
+                if raw is not None and condition(value, *args, **kwargs):
+                    return value
+                result = await func(*args, **kwargs)
+                if condition(result, *args, **kwargs):
+                    try:
+                        await backend.set(cache_key, coder.encode(result), expire)
+                    except Exception:
+                        SQLBotLogUtil.warning("Conditional cache write failed")
+                return result
+
             return await original_cache(
                 expire=expire,
                 namespace=str(namespace) if namespace else "",

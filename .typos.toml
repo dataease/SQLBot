@@ -2,5 +2,6 @@
 sibing = "sibing"
 [default.extend-identifiers]
 maintain_column_froms = "maintain_column_froms"
+TABLE_SCHEM = "TABLE_SCHEM"
 [files]
 extend-exclude = ["frontend/public", "backend/alembic/versions"]

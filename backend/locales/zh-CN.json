@@ -56,6 +56,9 @@
     "workspace_disabled": "当前工作空间已禁止模型调用，请联系管理员",
     "impact_confirmation_required": "受影响的工作空间已变化，请重新确认替代模型或暂停默认调用",
     "validate_error": "校验失败[{msg}]",
+    "model_option_conflict": "高级参数 {option} 与模型配置冲突，请删除该参数或使其与表单值一致。",
+    "model_credential_conflict": "高级参数 {option} 与模型凭据冲突，请移除该参数。",
+    "model_streaming_required": "vLLM 问数使用流式响应。关闭流式的高级参数未生效，请移除该参数。",
     "delete_default_error": "无法删除默认模型[{key}]！",
     "miss_default": "尚未配置默认大语言模型"
   },

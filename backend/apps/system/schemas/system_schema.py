@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from apps.swagger.i18n import PLACEHOLDER_PREFIX
 from common.core.schemas import BaseCreatorDTO
+from common.core.security import password_fingerprint
 
 EMAIL_REGEX = re.compile(
     r"^[a-zA-Z0-9]+([._-][a-zA-Z0-9]+)*@"
@@ -42,7 +43,8 @@ class BaseUserDTO(BaseUser, BaseCreatorDTO):
         return {
             "id": self.id,
             "account": self.account,
-            "oid": self.oid
+            "oid": self.oid,
+            "pv": password_fingerprint(self.id, self.password),
         }
 
     @field_validator("language")

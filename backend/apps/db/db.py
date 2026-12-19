@@ -6,7 +6,7 @@ import platform
 import urllib.parse
 from datetime import datetime, date, time, timedelta
 from decimal import Decimal
-from typing import Optional, List
+from typing import Literal, Optional, List
 
 import oracledb
 import psycopg2
@@ -36,6 +36,8 @@ from common.core.config import settings
 import sqlglot
 from sqlglot import expressions as exp
 from pyhive import hive
+from apps.db.driver_pool import CheckedDriver
+from apps.db.hs2_pool import HS2_CONNECTION_ERRORS, PoolRecycle, connect as connect_hs2, connect_hive
 from sqlalchemy.pool import NullPool
 from dbutils.pooled_db import PooledDB
 
@@ -60,7 +62,7 @@ def get_uri(ds: CoreDatasource) -> str:
 def get_uri_from_config(type: str, conf: DatasourceConf) -> str:
     db_url: str
     if equals_ignore_case(type, "mysql"):
-        checkParams(conf.extraJdbc, DB.mysql.illegalParams)
+        checkParams(conf.extraJdbc, ["local_infile", "read_default_file", "read_default_group"])
         if conf.extraJdbc is not None and conf.extraJdbc != '':
             db_url = f"mysql+pymysql://{urllib.parse.quote(conf.username)}:{urllib.parse.quote(conf.password)}@{conf.host}:{conf.port}/{conf.database}?{conf.extraJdbc}"
         else:
@@ -101,8 +103,11 @@ def get_extra_config(conf: DatasourceConf):
     if conf.extraJdbc:
         config_arr = conf.extraJdbc.split("&")
         for config in config_arr:
-            kv = config.split("=")
+            kv = config.split("=", 1)
             if len(kv) == 2 and kv[0] and kv[1]:
+                # Never allow driver options to enable server-requested local file reads.
+                if urllib.parse.unquote_plus(kv[0]).lower() in {"local_infile", "read_default_file", "read_default_group"}:
+                    raise HTTPException(status_code=500, detail=f'Illegal Parameter: {kv[0]}')
                 config_dict[kv[0]] = kv[1]
             else:
                 raise Exception(f'param: {config} is error')
@@ -264,7 +269,7 @@ def get_engine(ds: CoreDatasource, timeout: int = 0, use_pool: bool = False) -> 
         engine = create_engine(get_uri(ds), connect_args={"tcp_connect_timeout": conf.timeout}, **db_config)
     elif equals_ignore_case(ds.type, 'mysql'):  # mysql
         ssl_mode = {"require": True} if conf.ssl else None
-        engine = create_engine(get_uri(ds), connect_args={"connect_timeout": conf.timeout, "ssl": ssl_mode},
+        engine = create_engine(get_uri(ds), connect_args={"connect_timeout": conf.timeout, "ssl": ssl_mode, "local_infile": False},
                                **db_config)
     else:  # ck
         engine = create_engine(get_uri(ds), connect_args={"connect_timeout": conf.timeout}, **db_config)
@@ -291,13 +296,16 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
         if not equals_ignore_case(ds.type, 'hive', 'impala'):
             raise ValueError('Kerberos requires HiveServer2')
         from apps.db.kerberos_connection import KerberosConnection, KerberosPool
-        return KerberosPool(conf.model_dump()) if use_pool else KerberosConnection(conf.model_dump())
+        config = conf.model_dump() | {"type": ds.type}
+        return KerberosPool(config) if use_pool else KerberosConnection(config)
     extra_config_dict = get_extra_config(conf)
 
+    pool_size = conf.poolSize if conf.poolSize else 5
     pool_config = {
-        'maxconnections': conf.poolSize if conf.poolSize else 5,
-        'mincached': 5,
-        'maxcached': 10,
+        'maxconnections': pool_size,
+        # DBUtils raises maxconnections to mincached/maxcached if they are larger
+        'mincached': min(5, pool_size),
+        'maxcached': min(10, pool_size),
         'blocking': True,
         'maxusage': 100,
         'ping': 1,
@@ -311,7 +319,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
                                     port=conf.port, **conn_conf)
         else:
             conn = PooledDB(
-                creator=dmPython,
+                creator=CheckedDriver(dmPython, "SELECT 1 FROM DUAL"),
                 user=conf.username,
                 password=conf.password,
                 server=conf.host,
@@ -320,7 +328,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
             )
     elif equals_ignore_case(ds.type, 'doris', 'starrocks'):
         ssl_args = {'ssl': {'ssl_mode': 'REQUIRE'}} if conf.ssl else {}
-        args = conn_conf | ssl_args
+        args = conn_conf | ssl_args | {"local_infile": False}
         if not use_pool:
             conn = pymysql.connect(user=conf.username, passwd=conf.password, host=conf.host,
                                    port=conf.port, db=conf.database, connect_timeout=conf.timeout,
@@ -346,7 +354,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
                                               timeout=conf.timeout, **conn_conf)
         else:
             conn = PooledDB(
-                creator=redshift_connector,
+                creator=CheckedDriver(redshift_connector),
                 host=conf.host,
                 port=conf.port,
                 database=conf.database,
@@ -363,7 +371,7 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
                                     **conn_conf)
         else:
             conn = PooledDB(
-                creator=psycopg2,
+                creator=CheckedDriver(psycopg2),
                 host=conf.host,
                 port=conf.port,
                 database=conf.database,
@@ -376,11 +384,16 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
         conn_conf = get_hs2_auth_config(ds.type, conf, conn_conf)
 
         if not use_pool:
-            conn = hive.connect(host=conf.host, port=conf.port, username=conf.username, database=conf.database,
-                                **conn_conf)
+            connect = connect_hs2 if equals_ignore_case(ds.type, 'impala') else hive.connect
+            conn = connect(host=conf.host, port=conf.port, username=conf.username, database=conf.database,
+                           **conn_conf)
         else:
+            if equals_ignore_case(ds.type, 'impala'):
+                # PyHive reports SQL and permission errors as OperationalError.
+                # Leave recycling to DBUtils but never let it replay statements.
+                conn_conf['failures'] = PoolRecycle
             conn = PooledDB(
-                creator=hive,
+                creator=connect_hs2 if equals_ignore_case(ds.type, 'impala') else connect_hive,
                 host=conf.host,
                 port=conf.port,
                 username=conf.username,
@@ -444,7 +457,7 @@ def check_connection(trans: Optional[Trans], ds: CoreDatasource | AssistantOutDs
             ssl_args = {'ssl': {'ssl_mode': 'REQUIRE'}} if conf.ssl else {}
             with pymysql.connect(user=conf.username, passwd=conf.password, host=conf.host,
                                  port=conf.port, db=conf.database, connect_timeout=10,
-                                 read_timeout=10, **extra_config_dict, **ssl_args) as conn, conn.cursor() as cursor:
+                                 read_timeout=10, **(extra_config_dict | ssl_args | {"local_infile": False})) as conn, conn.cursor() as cursor:
                 try:
                     cursor.execute('select 1')
                     SQLBotLogUtil.info("success")
@@ -606,7 +619,54 @@ def get_schema(ds: CoreDatasource):
                 return res_list
 
 
-def get_tables(ds: CoreDatasource):
+def _fetch_hs2(ds, sql: str, *, purpose: Literal['tables', 'preview', 'query'],
+               include_comments: bool = False, comment_table: str | None = None, use_pool: bool = False):
+    from apps.db.hs2_pool import read_pooled
+
+    impala = equals_ignore_case(ds.type, 'impala')
+    if purpose != 'tables':
+        def query(conn):
+            with conn.cursor() as cursor:
+                cursor.execute(sql)
+                return cursor.fetchall(), cursor.description
+
+        return read_pooled(lambda: get_driver_pool(ds), query, retry=impala and purpose == 'preview')
+
+    visible_tables = None
+
+    def discover(conn):
+        nonlocal visible_tables
+        # Retry only the metadata RPC if SHOW TABLES already succeeded.
+        if visible_tables is None:
+            with conn.cursor() as cursor:
+                cursor.execute(sql)
+                visible_tables = cursor.fetchall()
+        if not include_comments or not visible_tables:
+            return visible_tables, {}
+        with conn.cursor() as cursor:
+            return visible_tables, cursor.table_comments(comment_table)
+
+    try:
+        if impala and use_pool:
+            return read_pooled(lambda: get_driver_pool(ds), discover, retry=True)
+        # Connections entered in the form must not replace a saved pool.
+        try:
+            with get_driver_connection(ds) as conn:
+                return discover(conn)
+        except HS2_CONNECTION_ERRORS:
+            if not impala:
+                raise
+            with get_driver_connection(ds) as conn:
+                return discover(conn)
+    except Exception as exc:
+        if visible_tables is None:
+            raise
+        SQLBotLogUtil.warning(f"Impala table comments unavailable: {type(exc).__name__}")
+        return visible_tables, {}
+
+
+def get_tables(ds: CoreDatasource, *, include_comments: bool = True, comment_table: str | None = None,
+               use_pool: bool = False):
     if equals_ignore_case(ds.type, "excel"):
         # Excel imports share a database; only this datasource's sheets are visible.
         sheets = json.loads(aes_decrypt(ds.configuration)).get("sheets") or []
@@ -615,7 +675,8 @@ def get_tables(ds: CoreDatasource):
     conf = DatasourceConf(**json.loads(aes_decrypt(ds.configuration))) if not equals_ignore_case(ds.type,
                                                                                                  "excel") else get_engine_config()
     db = DB.get_db(ds.type)
-    sql, sql_param = get_table_sql(ds, conf, get_version(ds))
+    version = '' if equals_ignore_case(ds.type, 'impala') else get_version(ds)
+    sql, sql_param = get_table_sql(ds, conf, version)
     if db.connect_type == ConnectType.sqlalchemy:
         with sessionmaker(bind=get_engine(ds))() as session:
             with session.execute(text(sql), {"param": sql_param}) as result:
@@ -654,11 +715,13 @@ def get_tables(ds: CoreDatasource):
             res_list = [TableSchema(*item) for item in res]
             return res_list
         elif equals_ignore_case(ds.type, 'hive', 'impala'):
-            with get_driver_connection(ds) as conn, conn.cursor() as cursor:
-                cursor.execute(sql)
-                res = cursor.fetchall()
-                res_list = [TableSchema(*item) for item in parse_hive_table_rows(res, is_spark_thrift(conf))]
-                return res_list
+            with_comments = include_comments and equals_ignore_case(ds.type, 'impala')
+            res, comments = _fetch_hs2(ds, sql, purpose='tables', include_comments=with_comments,
+                                       comment_table=comment_table, use_pool=use_pool)
+            tables = parse_hive_table_rows(res, is_spark_thrift(conf))
+            if with_comments:
+                return [TableSchema(name, comments.get(name.casefold())) for name, _ in tables]
+            return [TableSchema(*item) for item in tables]
 
 
 def get_fields(ds: CoreDatasource, table_name: str = None):
@@ -705,11 +768,15 @@ def get_fields(ds: CoreDatasource, table_name: str = None):
             res_list = [ColumnSchema(*item) for item in res]
             return res_list
         elif equals_ignore_case(ds.type, 'hive', 'impala'):
-            with get_driver_pool(ds).connection() as conn, conn.cursor() as cursor:
-                cursor.execute(sql)
-                res = cursor.fetchall()
-                res_list = [ColumnSchema(*item) for item in parse_hive_field_rows(res, is_spark_thrift(conf))]
-                return res_list
+            from apps.db.hs2_pool import read_pooled
+
+            def describe(conn):
+                with conn.cursor() as cursor:
+                    cursor.execute(sql)
+                    return cursor.fetchall()
+
+            res = read_pooled(lambda: get_driver_pool(ds), describe, retry=equals_ignore_case(ds.type, 'impala'))
+            return [ColumnSchema(*item) for item in parse_hive_field_rows(res, is_spark_thrift(conf))]
 
 
 def convert_value(value, datetime_format='space'):
@@ -913,7 +980,7 @@ def convert_mssql_value(value, col_idx, string_col_idx_set, is_mssql):
     return value
 
 
-def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=False):
+def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=False, *, is_preview=False):
     while sql.endswith(';'):
         sql = sql[:-1]
     # check execute sql only contain read operations
@@ -1052,24 +1119,19 @@ def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=
             except Exception as ex:
                 raise Exception(str(ex))
         elif equals_ignore_case(ds.type, 'hive', 'impala'):
-            with get_driver_pool(ds).connection() as conn, conn.cursor() as cursor:
-                try:
-                    # Hive uses backticks for identifiers; normalize quoted identifiers as a compatibility fallback.
-                    hive_sql = re.sub(r'"([A-Za-z_][A-Za-z0-9_]*)"', r'`\1`', sql)
-                    cursor.execute(hive_sql)
-                    res = cursor.fetchall()
-                    columns = [field[0] for field in cursor.description] if origin_column else [field[0].lower() for
-                                                                                                field in
-                                                                                                cursor.description]
-                    fields_info = build_fields_info_from_cursor(cursor, origin_column, 'hive')
-                    result_list = [
-                        {str(columns[i]): convert_value(value) for i, value in enumerate(tuple_item)} for tuple_item in
-                        res
-                    ]
-                    return {"fields": columns, "data": result_list, "fields_info": fields_info,
-                            "sql": bytes.decode(base64.b64encode(bytes(hive_sql, 'utf-8')))}
-                except Exception as ex:
-                    raise ParseSQLResultError(str(ex))
+            try:
+                # Hive uses backticks for identifiers; normalize quoted identifiers as a compatibility fallback.
+                hive_sql = re.sub(r'"([A-Za-z_][A-Za-z0-9_]*)"', r'`\1`', sql)
+                res, description = _fetch_hs2(ds, hive_sql, purpose='preview' if is_preview else 'query')
+                fields_info = _build_fields_info(description, origin_column, 'hive')
+                columns = [field["name"] for field in fields_info]
+                result_list = [
+                    {str(columns[i]): convert_value(value) for i, value in enumerate(row)} for row in res
+                ]
+                return {"fields": columns, "data": result_list, "fields_info": fields_info,
+                        "sql": bytes.decode(base64.b64encode(bytes(hive_sql, 'utf-8')))}
+            except Exception as ex:
+                raise ParseSQLResultError(str(ex)) from ex
 
 
 def build_fields_info_from_cursor(cursor, origin_column, db_type='postgresql'):
@@ -1084,9 +1146,13 @@ def build_fields_info_from_cursor(cursor, origin_column, db_type='postgresql'):
     Returns:
         list: 包含字段名和是否数值类型的字典列表
     """
+    return _build_fields_info(cursor.description, origin_column, db_type)
+
+
+def _build_fields_info(description, origin_column, db_type):
     fields_info = []
 
-    for col_info in cursor.description:
+    for col_info in description:
         col_name = col_info[0]
 
         if db_type in ('mysql', 'mariadb', 'doris', 'starrocks'):
@@ -1296,14 +1362,22 @@ def check_sql_read(sql: str, ds: CoreDatasource | AssistantOutDsSchema) -> tuple
         write_types = (
             exp.Insert, exp.Update, exp.Delete,
             exp.Create, exp.Drop, exp.Alter,
-            exp.Merge, exp.Copy
+            exp.Merge, exp.Copy, exp.TruncateTable,
+            exp.Set, exp.Grant, exp.Revoke, exp.Into
         )
 
         for stmt in statements:
             if stmt is None:
                 continue
-            if isinstance(stmt, write_types):
-                return False, f"SQL contains write operation: {type(stmt).__name__}"
+            # 递归检查，CTE 中的写操作和 SELECT ... INTO 也会被拦截
+            write_node = stmt.find(*write_types)
+            if write_node is not None:
+                return False, f"SQL contains write operation: {type(write_node).__name__}"
+            # sqlglot 无法解析的语句会退化为 Command（如 CALL），按其关键字检查
+            if isinstance(stmt, exp.Command):
+                command = str(stmt.this).upper()
+                if command not in allowed_read_commands:
+                    return False, f"SQL command '{command}' is not allowed"
 
         if first_keyword not in allowed_read_commands:
             return False, f"SQL command '{first_keyword}' is not allowed. Only SELECT and WITH are permitted"
@@ -1315,11 +1389,11 @@ def check_sql_read(sql: str, ds: CoreDatasource | AssistantOutDsSchema) -> tuple
 
 
 def checkParams(extraParams: str, illegalParams: List[str]):
-    kvs = extraParams.split('&')
+    kvs = (extraParams or '').split('&')
     for kv in kvs:
         if kv and '=' in kv:
-            k, v = kv.split('=')
-            if k in illegalParams:
+            k, v = kv.split('=', 1)
+            if urllib.parse.unquote_plus(k).lower() in illegalParams:
                 raise HTTPException(status_code=500, detail=f'Illegal Parameter: {k}')
 
 

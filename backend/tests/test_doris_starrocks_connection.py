@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from dbutils.pooled_db import PooledDB
 
 from apps.datasource.models.datasource import DatasourceConf
 
@@ -127,9 +128,30 @@ def test_pooled_connection_preserves_parameters(
         autocommit=True,
         maxconnections=8,
         mincached=5,
-        maxcached=10,
+        maxcached=8,
         blocking=True,
         maxusage=100,
         ping=1,
     )
     connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("pool_size", "initial", "max_idle"),
+    [(1, 1, 1), (2, 2, 2), (5, 5, 5), (8, 5, 8), (20, 5, 10)],
+)
+def test_pool_limits_follow_configured_pool_size(
+    driver_connection, pool_size, initial, max_idle
+):
+    get_connection, _, pool, _ = driver_connection
+    datasource = _datasource("doris", False, "")
+    configuration = json.loads(datasource.configuration) | {"poolSize": pool_size}
+    datasource.configuration = json.dumps(configuration)
+    get_connection(datasource, use_pool=True)
+
+    creator = Mock(threadsafety=1)
+    real_pool = PooledDB(**(pool.call_args.kwargs | {"creator": creator}))
+
+    assert real_pool._maxconnections == pool_size
+    assert real_pool._maxcached == max_idle
+    assert creator.connect.call_count == initial

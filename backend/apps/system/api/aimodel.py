@@ -1,11 +1,11 @@
 import json
 from typing import List, Union
 
-from fastapi import APIRouter, Path, Query, Body, Request
+from fastapi import APIRouter, Path, Query, Body, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlmodel import func, select, update, delete
 
-from apps.ai_model.model_factory import LLMConfig, LLMFactory
+from apps.ai_model.model_factory import LLMConfig, LLMFactory, ModelOptionConflict
 from apps.swagger.i18n import PLACEHOLDER_PREFIX
 from apps.system.crud.model_discovery import discover_models, ModelDiscoveryError
 from apps.system.crud.aimodel_manage import get_ai_model_list_by_workspace
@@ -38,8 +38,14 @@ async def list_provider_models(info: ModelDiscoveryRequest, trans: Trans):
 async def check_llm(info: AiModelCreator, trans: Trans):
     async def generate():
         try:
-            additional_params = {item.key: prepare_model_arg(item.val) for item in info.config_list if
-                                 item.key and item.val is not None and item.val != ""}
+            fixed_fields = set(LLMConfig.fixed_option_fields())
+            if info.protocol != 1:
+                fixed_fields.update(("streaming", "stream"))
+            additional_params = {
+                item.key: prepare_model_arg(item.val)
+                for item in info.config_list
+                if item.key and (item.key in fixed_fields or item.val not in (None, ""))
+            }
             config = LLMConfig(
                 model_type="openai" if info.protocol == 1 else "vllm",
                 model_name=info.base_model,
@@ -48,6 +54,8 @@ async def check_llm(info: AiModelCreator, trans: Trans):
                 additional_params=additional_params,
             )
             llm_instance = LLMFactory.create_llm(config)
+            if config.ignores_streaming_option():
+                yield json.dumps({"warning": trans("i18n_llm.model_streaming_required")}) + "\n"
             async for chunk in llm_instance.llm.astream("1+1=?"):
                 SQLBotLogUtil.info(chunk)
                 if chunk and isinstance(chunk, str):
@@ -55,6 +63,9 @@ async def check_llm(info: AiModelCreator, trans: Trans):
                 if chunk and isinstance(chunk, dict) and chunk.content:
                     yield json.dumps({"content": chunk.content}) + "\n"
 
+        except ModelOptionConflict as error:
+            msg = trans(error.message_key, option=error.option)
+            yield json.dumps({"error": msg}) + "\n"
         except Exception as e:
             SQLBotLogUtil.error(f"Error checking LLM: {e}")
             error_msg = trans('i18n_llm.validate_error', msg=str(e))
@@ -158,16 +169,58 @@ async def get_model_by_id(
     return AiModelEditor(**data)
 
 
+def model_options_from_form(config_list: list[AiModelConfigItem]) -> dict:
+    # These DTOs always have key and val. Preserve their values as the saved reader does.
+    return {item.key: prepare_model_arg(item.val) for item in config_list}
+
+
+async def validated_model_options(info: AiModelCreator, trans: Trans) -> list[dict]:
+    params = model_options_from_form(info.config_list)
+    domain, key = info.api_domain, info.api_key
+    # Save requests from the model editor carry encrypted endpoint and API key.
+    if domain and not domain.startswith(("http://", "https://")):
+        domain = await sqlbot_decrypt(domain)
+        if key:
+            key = await sqlbot_decrypt(key)
+    config = LLMConfig(
+        model_type="openai" if info.protocol == 1 else "vllm",
+        model_name=info.base_model,
+        api_key=key,
+        api_base_url=domain,
+        additional_params=params,
+    )
+    try:
+        config.checked_options(saving=True)
+    except ModelOptionConflict as error:
+        raise HTTPException(400, detail=trans(error.message_key, option=error.option)) from None
+
+    # Retain the editor rows and value types, but never store a duplicate API key.
+    rows = []
+    for item in info.config_list:
+        if item.key in {"api_key", "openai_api_key"}:
+            continue
+        row = item.model_dump(exclude_unset=True)
+        if item.key == "model_kwargs":
+            value = prepare_model_arg(item.val)
+            if isinstance(value, dict) and {"api_key", "openai_api_key"} & value.keys():
+                value = {key: val for key, val in value.items() if key not in {"api_key", "openai_api_key"}}
+                row["val"] = json.dumps(value) if isinstance(item.val, str) else value
+        rows.append(row)
+    return rows
+
+
 @router.post("", summary=f"{PLACEHOLDER_PREFIX}system_model_create",
              description=f"{PLACEHOLDER_PREFIX}system_model_create")
 @require_permissions(permission=SqlbotPermission(role=['admin']))
 @system_log(LogConfig(operation_type=OperationType.CREATE, module=OperationModules.AI_MODEL, result_id_expr="id"))
 async def add_model(
         session: SessionDep,
-        creator: AiModelCreator
+        creator: AiModelCreator,
+        trans: Trans,
 ):
+    config_list = await validated_model_options(creator, trans)
     data = creator.model_dump(exclude_unset=True)
-    data["config"] = json.dumps([item.model_dump(exclude_unset=True) for item in creator.config_list])
+    data["config"] = json.dumps(config_list)
     data.pop("config_list", None)
     detail = AiModelDetail.model_validate(data)
     detail.create_time = get_timestamp()
@@ -186,11 +239,13 @@ async def add_model(
     LogConfig(operation_type=OperationType.UPDATE, module=OperationModules.AI_MODEL, resource_id_expr="editor.id"))
 async def update_model(
         session: SessionDep,
-        editor: AiModelEditor
+        editor: AiModelEditor,
+        trans: Trans,
 ):
+    config_list = await validated_model_options(editor, trans)
     id = int(editor.id)
     data = editor.model_dump(exclude_unset=True)
-    data["config"] = json.dumps([item.model_dump(exclude_unset=True) for item in editor.config_list])
+    data["config"] = json.dumps(config_list)
     data.pop("config_list", None)
     db_model = session.get(AiModelDetail, id)
     # update_data = AiModelDetail.model_validate(data)

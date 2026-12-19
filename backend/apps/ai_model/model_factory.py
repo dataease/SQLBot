@@ -20,6 +20,20 @@ from langchain_openai import AzureChatOpenAI
 
 # from langchain_community.llms import Tongyi, VLLM
 
+class ModelOptionConflict(ValueError):
+    def __init__(self, option: str):
+        self.option = option
+        super().__init__(f"Advanced parameter conflicts with model configuration: {option}")
+
+    @property
+    def message_key(self) -> str:
+        if self.option.rsplit(".", 1)[-1] in {"api_key", "openai_api_key"}:
+            return "i18n_llm.model_credential_conflict"
+        if self.option == "streaming":
+            return "i18n_llm.model_streaming_required"
+        return "i18n_llm.model_option_conflict"
+
+
 class LLMConfig(BaseModel):
     """Base configuration class for large language models"""
     model_id: Optional[int] = None
@@ -48,6 +62,66 @@ class LLMConfig(BaseModel):
             hashable_params
         ))
 
+    @staticmethod
+    def fixed_option_fields() -> dict[str, str]:
+        return {
+            "model": "model_name",
+            "model_name": "model_name",
+            "base_url": "api_base_url",
+            "openai_api_base": "api_base_url",
+            "api_key": "api_key",
+            "openai_api_key": "api_key",
+        }
+
+    def ignores_streaming_option(self) -> bool:
+        if self.model_type != "vllm":
+            return False
+        return any(
+            key in params and str(params[key]).strip().lower()
+            not in {"true", "1", "yes", "on", "t", "y"}
+            for params, _, _, keys in self.option_layers()
+            for key in keys
+        )
+
+    def option_layers(self):
+        # The SDK merges model_kwargs into constructor/request options, and
+        # extra_body into the HTTP payload. Objects inside that payload are opaque.
+        root = self.additional_params
+        kwargs = root.get("model_kwargs")
+        yield root, "", self.fixed_option_fields(), ("streaming", "stream")
+        if isinstance(kwargs, dict):
+            yield kwargs, "model_kwargs.", self.fixed_option_fields(), ("streaming", "stream")
+        for parent, prefix in ((root, ""), (kwargs, "model_kwargs.")):
+            body = parent.get("extra_body") if isinstance(parent, dict) else None
+            if isinstance(body, dict):
+                yield body, f"{prefix}extra_body.", {"model": "model_name"}, ("stream",)
+
+    def checked_options(self, *, saving: bool = False) -> dict[str, Any]:
+        if saving and self.ignores_streaming_option():
+            raise ModelOptionConflict("streaming")
+
+        options = dict(self.additional_params)
+        for params, prefix, fields, streaming_keys in self.option_layers():
+            cleaned = dict(params) if prefix else options
+            for key, field in fields.items():
+                if key in cleaned:
+                    expected = getattr(self, field)
+                    if field == "api_key":
+                        expected = expected or "Empty"
+                    if cleaned[key] != expected:
+                        raise ModelOptionConflict(f"{prefix}{key}")
+                    del cleaned[key]
+            if self.model_type == "vllm":
+                for key in streaming_keys:
+                    cleaned.pop(key, None)
+            if prefix == "model_kwargs.":
+                options["model_kwargs"] = cleaned
+            elif prefix == "extra_body.":
+                options["extra_body"] = cleaned
+            elif prefix == "model_kwargs.extra_body.":
+                options["model_kwargs"]["extra_body"] = cleaned
+        return options
+
 
 class BaseLLM(ABC):
     """Abstract base class for large language models"""
@@ -70,7 +144,7 @@ class BaseLLM(ABC):
 class OpenAIvLLM(BaseLLM):
     def _init_llm(self) -> VLLMOpenAI:
         options = {
-            **self.config.additional_params,
+            **self.config.checked_options(),
             "openai_api_key": self.config.api_key or 'Empty',
             "openai_api_base": self.config.api_base_url,
             "model_name": self.config.model_name,
@@ -103,7 +177,7 @@ class OpenAILLM(BaseLLM):
     def _init_llm(self) -> BaseChatModel:
         options = {
             "stream_usage": True,
-            **self.config.additional_params,
+            **self.config.checked_options(),
             "model": self.config.model_name,
             "api_key": self.config.api_key or 'Empty',
             "base_url": self.config.api_base_url,
@@ -178,7 +252,7 @@ async def get_default_config(custom_model_id: Optional[int] = None, *, trans=Non
                 db_model.api_key = await sqlbot_decrypt(db_model.api_key)
 
         # 构造 LLMConfig
-        return LLMConfig(
+        config = LLMConfig(
             model_id=db_model.id,
             model_type="openai" if db_model.protocol == 1 else "vllm",
             model_name=db_model.base_model,
@@ -186,3 +260,10 @@ async def get_default_config(custom_model_id: Optional[int] = None, *, trans=Non
             api_base_url=db_model.api_domain,
             additional_params=additional_params,
         )
+        try:
+            config.checked_options()
+        except ModelOptionConflict as error:
+            raise SingleMessageError(
+                (trans or I18n()())(error.message_key, option=error.option)
+            ) from None
+        return config

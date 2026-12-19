@@ -71,7 +71,7 @@
     "field_details": "欄位詳情",
     "integration": "需開啟平台對接",
     "the_existing_user": "若使用者已存在，覆蓋舊使用者",
-    "lazy_load": "懶加載",
+    "lazy_load": "延遲載入",
     "sync_users": "同步使用者",
     "sync_wechat_users": "同步企業微信使用者",
     "sync_dingtalk_users": "同步釘釘使用者",
@@ -494,7 +494,7 @@
       "address": "位址",
       "low_version": "相容低版本",
       "ssl": "啟用 SSL",
-      "file_path": "文件路徑",
+      "file_path": "檔案路徑",
       "pool_size": "連線池大小",
       "engine": "引擎",
       "engine_hive": "HiveServer2",
@@ -1003,7 +1003,7 @@
     "in_json_format": "請輸入json格式",
     "authorize_url": "授權位址",
     "client_id": "用戶端 ID",
-    "client_secret": "用戶端密鑰",
+    "client_secret": "用戶端金鑰",
     "redirect_url": "回調位址",
     "logout_redirect_url": "登出回調位址",
     "logout_redirect_url_placeholder": "登出後預設跳轉至 SQLBot 登入頁面，可自訂設定登出後跳轉位址",
@@ -1091,7 +1091,7 @@
     "opt_time": "操作時間"
   },
   "api_key": {
-    "info_tips": "API Key 是您存取 SQLBot API 的密鑰，具有帳戶的完全權限，請您務必妥善保管！不要以任何方式公開 API Key 到外部渠道，避免被他人利用造成安全威脅。",
+    "info_tips": "API Key 是您存取 SQLBot API 的金鑰，具有帳戶的完全權限，請您務必妥善保管！不要以任何方式公開 API Key 到外部渠道，避免被他人利用造成安全威脅。",
     "create": "建立",
     "to_doc": "檢視 API",
     "trigger_limit": "最多支援建立 {0} 個 API Key"

@@ -56,6 +56,9 @@
     "workspace_disabled": "이 워크스페이스의 모델 호출이 차단되었습니다. 관리자에게 문의하세요.",
     "impact_confirmation_required": "영향을 받는 워크스페이스가 변경되었습니다. 대체 모델 또는 기본 호출 중단을 다시 확인하세요.",
     "validate_error": "검증 실패 [{msg}]",
+    "model_option_conflict": "고급 매개변수 {option}이 모델 설정과 충돌합니다. 삭제하거나 양식의 값과 일치시키세요.",
+    "model_credential_conflict": "고급 매개변수 {option}이 모델 인증 정보와 충돌합니다. 해당 매개변수를 제거하세요.",
+    "model_streaming_required": "vLLM 질문에는 스트리밍이 사용됩니다. 스트리밍을 끄는 옵션은 무시됩니다. 해당 옵션을 제거하세요.",
     "delete_default_error": "기본 모델 [{key}]을(를) 삭제할 수 없습니다!",
     "miss_default": "기본 대형 언어 모델이 구성되지 않았습니다"
   },

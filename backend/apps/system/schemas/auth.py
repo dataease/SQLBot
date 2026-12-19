@@ -13,7 +13,7 @@ class CacheNamespace(Enum):
     def __str__(self):
         return self.value
 class CacheName(Enum):
-    USER_INFO = "user:info"
+    USER_INFO = "user:info:v2"
     ASSISTANT_INFO = "assistant:info"
     ASSISTANT_DS = "assistant:ds"
     ASK_INFO = "ask:info"

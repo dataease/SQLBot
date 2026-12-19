@@ -1,15 +1,17 @@
 from typing import Optional
 
 from sqlalchemy import update
+from starlette.concurrency import run_in_threadpool
 from sqlmodel import Session, func, select, delete as sqlmodel_delete
 
 from apps.system.models.system_model import UserWsModel, WorkspaceModel
 from apps.system.schemas.auth import CacheName, CacheNamespace
 from apps.system.schemas.system_schema import EMAIL_REGEX, PWD_REGEX, BaseUserDTO, UserInfoDTO, UserWs
 from common.core.passwords import hash_password, needs_password_upgrade
+from common.core.config import settings
 from common.core.deps import SessionDep
-from common.core.security import verify_password
-from common.core.sqlbot_cache import cache, clear_cache
+from common.core.security import password_fingerprint, verify_password
+from common.core.sqlbot_cache import cache, clear_cache, is_cache_initialized
 from common.utils.locale import I18n, I18nHelper
 from common.utils.utils import SQLBotLogUtil
 from ..models.user import UserModel, UserPlatformModel
@@ -28,19 +30,35 @@ def get_user_by_account(*, session: Session, account: str) -> BaseUserDTO | None
     return BaseUserDTO.model_validate(db_user.model_dump())
 
 
-@cache(namespace=CacheNamespace.AUTH_INFO, cacheName=CacheName.USER_INFO, keyExpression="user_id")
-async def get_user_info(*, session: Session, user_id: int) -> UserInfoDTO | None:
-    db_user: UserModel = get_db_user(session=session, user_id=user_id)
+def _cache_user_info(info, *, bearer=False, **_):
+    # A profile alone cannot validate a JWT. MCP may upgrade a legacy hash
+    # outside the Web process, so never cache its fingerprint.
+    return bool(info and not info.get("legacy") and (not bearer or info.get("pv")))
+
+
+@cache(namespace=CacheNamespace.AUTH_INFO, cacheName=CacheName.USER_INFO,
+       keyExpression="user_id", condition=_cache_user_info)
+async def get_user_info(*, session: Session, user_id: int, bearer: bool = False) -> dict | None:
+    return await run_in_threadpool(_load_user_info, session, user_id, bearer)
+
+
+def _load_user_info(session: Session, user_id: int, bearer: bool) -> dict | None:
+    cached = settings.CACHE_TYPE in ("memory", "redis") and is_cache_initialized()
+    lock = {"read": True} if bearer and cached else None
+    db_user = session.get(UserModel, user_id, with_for_update=lock)
     if not db_user:
         return None
     userInfo = UserInfoDTO.model_validate(db_user.model_dump())
     userInfo.isAdmin = userInfo.id == 1 and userInfo.account == 'admin'
-    if userInfo.isAdmin:
-        return userInfo
-    ws_model: UserWsModel = session.exec(
-        select(UserWsModel).where(UserWsModel.uid == userInfo.id, UserWsModel.oid == userInfo.oid)).first()
-    userInfo.weight = ws_model.weight if ws_model else -1
-    return userInfo
+    if not userInfo.isAdmin:
+        ws_model = session.exec(
+            select(UserWsModel).where(UserWsModel.uid == userInfo.id, UserWsModel.oid == userInfo.oid)).first()
+        userInfo.weight = ws_model.weight if ws_model else -1
+    info = {"user": userInfo.model_dump()}
+    if bearer:
+        info["pv"] = password_fingerprint(user_id, db_user.password)
+        info["legacy"] = needs_password_upgrade(db_user.password)
+    return info
 
 
 def authenticate(*, session: Session, account: str, password: str) -> BaseUserDTO | None:
@@ -109,17 +127,31 @@ def check_pwd_format(pwd: str) -> bool:
     return bool(PWD_REGEX.fullmatch(pwd))
 
 
-def upgrade_password(*, session: Session, user: BaseUserDTO, password: str) -> None:
+async def save_password(session: Session, user: UserModel, replacement: str) -> None:
+    user.password = replacement
+    session.add(user)
+    # Invalidate under the UPDATE lock. Cache failure must abort the transaction.
+    await run_in_threadpool(session.flush)
+    await clean_user_cache(user.id)
+
+
+async def upgrade_password(*, session: Session, user: BaseUserDTO, password: str) -> bool:
     """CAS protects a concurrent reset; the caller owns the transaction.
 
     Invoke only after all login eligibility checks have passed.
     """
     if user.status != 1 or user.origin not in (None, 0) or not user.oid:
-        return
+        return False
     if not needs_password_upgrade(user.password):
-        return
-    replacement = hash_password(password)
-    session.execute(
+        return True
+    replacement = await run_in_threadpool(hash_password, password)
+    result = await run_in_threadpool(
+        session.execute,
         update(UserModel).where(UserModel.id == user.id, UserModel.password == user.password)
         .values(password=replacement).execution_options(synchronize_session=False)
     )
+    if result.rowcount != 1:
+        return False
+    user.password = replacement
+    await clean_user_cache(user.id)
+    return True

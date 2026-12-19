@@ -164,7 +164,7 @@ class TableSchema:
         self.tableComment = attr2 if attr2 is None or isinstance(attr2, str) else attr2.decode("utf-8")
 
     tableName: str
-    tableComment: str
+    tableComment: str | None
 
 
 class TableSchemaResponse(BaseModel):

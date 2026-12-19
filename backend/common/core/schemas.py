@@ -8,6 +8,7 @@ from common.core.config import settings
 from fastapi.security.utils import get_authorization_scheme_param
 from typing import Generic, TypeVar, Optional
 class TokenPayload(BaseModel):
+    pv: str | None = None
     account: str | None = None
     id: int | None = None
     oid: int | None = None

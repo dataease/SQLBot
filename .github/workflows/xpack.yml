@@ -93,7 +93,19 @@ jobs:
       - name: Finish build wheek
         run: python ./build_scripts/format.py
       - name: Show wheel
-        run: unzip -l dist/*
+        shell: python
+        run: |
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          wheels = sorted(Path("dist").glob("*.whl"))
+          if not wheels:
+              raise SystemExit("No wheel found in dist/")
+
+          for wheel in wheels:
+              print(wheel)
+              with ZipFile(wheel) as archive:
+                  archive.printdir()
       - name: Publish to repository
         if: ${{ inputs.publish }}
         run: twine upload --repository-url ${{ inputs.repository == 'pypi' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }} -u __token__ -p ${{ inputs.repository == 'pypi' && secrets.FORMAL_PYPI_API_TOKEN || secrets.PYPI_API_TOKEN }} dist/*.whl --verbose

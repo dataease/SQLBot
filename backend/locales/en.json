@@ -56,6 +56,9 @@
     "workspace_disabled": "Model calls are disabled for this workspace. Contact an administrator.",
     "impact_confirmation_required": "Affected workspaces have changed. Confirm replacements or suspension of default calls again.",
     "validate_error": "Validation failed [{msg}]",
+    "model_option_conflict": "Advanced parameter {option} conflicts with the model configuration. Remove it or match the form value.",
+    "model_credential_conflict": "Advanced parameter {option} conflicts with the model credentials. Remove that parameter.",
+    "model_streaming_required": "vLLM uses streaming for questions. The option to disable streaming is ignored. Remove that option.",
     "delete_default_error": "Cannot delete the default model [{key}]!",
     "miss_default": "Default large language model has not been configured"
   },

@@ -230,8 +230,7 @@ async def delete_ds(session: SessionDep, id: int):
 
 def getTables(session: SessionDep, id: int):
     ds = session.exec(select(CoreDatasource).where(CoreDatasource.id == id)).first()
-    tables = get_tables(ds)
-    return tables
+    return get_tables(ds, use_pool=True)
 
 
 def getTablesByDs(session: SessionDep, ds: CoreDatasource):
@@ -262,25 +261,26 @@ def sync_single_fields(session: SessionDep, trans: Trans, ds_id: int, id: int):
         raise HTTPException(status_code=500, detail='The data source ID does not match the table ID')
     ds = session.query(CoreDatasource).filter(CoreDatasource.id == table.ds_id).first()
 
-    tables = getTablesByDs(session, ds)
-    t_name = []
-    for _t in tables:
-        t_name.append(_t.tableName)
-
-    if not table.table_name in t_name:
+    tables = (get_tables(ds, comment_table=table.table_name, use_pool=True) if ds.type == 'impala'
+              else getTablesByDs(session, ds))
+    source = next((item for item in tables if item.tableName == table.table_name), None)
+    if source is None:
         raise HTTPException(status_code=500, detail=trans('i18n_table_not_exist'))
 
-    # sync field
     fields = getFieldsByDs(session, ds, table.table_name)
-    sync_fields(session, ds, table, fields)
+    comment = source.tableComment if ds.type == 'impala' else None
+    sync_fields(session, ds, table, fields, table_comment=comment)
 
     # do table embedding
     run_save_table_embeddings([table.id])
     run_save_ds_embeddings([ds.id])
+    if ds.type == 'impala':
+        return {'table_comment': table.table_comment}
 
 
 def sync_table(session: SessionDep, ds: CoreDatasource, tables: List[CoreTable]):
     invalidate_metadata(session, ds.id, [t.id for t in get_tables_by_ds_id(session, ds.id)])
+    is_impala = getattr(ds, 'type', None) == 'impala'
     id_list = []
     for item in tables:
         statement = select(CoreTable).where(and_(CoreTable.ds_id == ds.id, CoreTable.table_name == item.table_name))
@@ -290,13 +290,16 @@ def sync_table(session: SessionDep, ds: CoreDatasource, tables: List[CoreTable])
             item.id = record.id
             id_list.append(record.id)
 
-            record.table_comment = item.table_comment
+            # Missing metadata is distinct from an explicitly cleared REMARKS.
+            if not is_impala or item.table_comment is not None:
+                record.table_comment = item.table_comment
             session.add(record)
             session.flush()
         else:
             # save new table
+            # Keep Impala's source comment separate so later syncs can refresh it.
             table = CoreTable(ds_id=ds.id, checked=True, table_name=item.table_name, table_comment=item.table_comment,
-                              custom_comment=item.table_comment)
+                              custom_comment='' if is_impala else item.table_comment)
             session.add(table)
             session.flush()
             session.refresh(table)
@@ -324,8 +327,11 @@ def sync_table(session: SessionDep, ds: CoreDatasource, tables: List[CoreTable])
     run_save_ds_embeddings([ds.id])
 
 
-def sync_fields(session: SessionDep, ds: CoreDatasource, table: CoreTable, fields: List[ColumnSchema], *, commit=True):
+def sync_fields(session: SessionDep, ds: CoreDatasource, table: CoreTable, fields: List[ColumnSchema], *,
+                commit=True, table_comment: str | None = None):
     invalidate_metadata(session, ds.id, [table.id])
+    if table_comment is not None:
+        table.table_comment = table_comment
     id_list = []
     for index, item in enumerate(fields):
         statement = select(CoreField).where(
@@ -399,10 +405,16 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     # check_status(session, ds, True)
 
     # ignore data's fields param, query fields from database
-    if not data.table.id:
+    if ds is None or not data.table.id:
         return {"fields": [], "data": [], "sql": ''}
 
-    fields = session.query(CoreField).filter(CoreField.table_id == data.table.id).order_by(
+    table = session.query(CoreTable).filter(
+        CoreTable.id == data.table.id, CoreTable.ds_id == id).first()
+    if table is None:
+        return {"fields": [], "data": [], "sql": ''}
+
+    fields = session.query(CoreField).filter(
+        CoreField.table_id == table.id, CoreField.ds_id == id).order_by(
         CoreField.field_index.asc()).all()
 
     if fields is None or len(fields) == 0:
@@ -413,13 +425,13 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     if is_normal_user(current_user):
         # column is checked, and, column permission for data.fields
         contain_rules = session.query(DsRules).all()
-        f_list = get_column_permission_fields(session=session, current_user=current_user, table=data.table,
+        f_list = get_column_permission_fields(session=session, current_user=current_user, table=table,
                                               fields=f_list, contain_rules=contain_rules)
 
         # row permission tree
         where_str = ''
         filter_mapping = get_row_permission_filters(session=session, current_user=current_user, ds=ds, tables=None,
-                                                    single_table=data.table)
+                                                    single_table=table)
         if filter_mapping:
             mapping_dict = filter_mapping[0]
             where_str = mapping_dict.get('filter')
@@ -429,7 +441,6 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     if fields is None or len(fields) == 0:
         return {"fields": [], "data": [], "sql": ''}
 
-    table = session.query(CoreTable).filter(CoreTable.id == data.table.id).first()
     conf = DatasourceConf(**json.loads(aes_decrypt(ds.configuration))) if ds.type != "excel" else get_engine_config()
     sql: str = ""
     if ds.type == "mysql" or ds.type == "doris" or ds.type == "starrocks" or ds.type == "hive" or ds.type == "impala":
@@ -467,28 +478,16 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
         sql = f"""SELECT "{'", "'.join(fields)}" FROM "{table.table_name}"
             {where}
             LIMIT 100"""
-    return exec_sql(ds, sql, True)
-
-
-def fieldEnum(session: SessionDep, id: int):
-    field = session.query(CoreField).filter(CoreField.id == id).first()
-    if field is None:
-        return []
-    table = session.query(CoreTable).filter(CoreTable.id == field.table_id).first()
-    if table is None:
-        return []
-    ds = session.query(CoreDatasource).filter(CoreDatasource.id == table.ds_id).first()
-    if ds is None:
-        return []
-
-    db = DB.get_db(ds.type)
-    sql = f"""SELECT DISTINCT {db.prefix}{field.field_name}{db.suffix} FROM {db.prefix}{table.table_name}{db.suffix}"""
-    res = exec_sql(ds, sql, True)
-    return [item.get(res.get('fields')[0]) for item in res.get('data')]
+    return exec_sql(ds, sql, True, is_preview=True)
 
 
 def updateNum(session: SessionDep, ds: CoreDatasource):
-    all_tables = get_tables(ds) if ds.type != 'excel' else json.loads(aes_decrypt(ds.configuration)).get('sheets')
+    if ds.type == 'excel':
+        all_tables = json.loads(aes_decrypt(ds.configuration)).get('sheets')
+    elif ds.type == 'impala':
+        all_tables = get_tables(ds, include_comments=False, use_pool=True)
+    else:
+        all_tables = get_tables(ds)
     selected_tables = get_tables_by_ds_id(session, ds.id)
     num = f'{len(selected_tables)}/{len(all_tables)}'
 
