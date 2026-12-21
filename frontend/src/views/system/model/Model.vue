@@ -87,14 +87,17 @@ const modelCheckHandler = async (item: any) => {
     checkTimeout = true
   }, 9000)
   let checkMsg = ''
+  let pending = ''
   while (true) {
     if (checkTimeout) {
       break
     }
     const { done, value } = await reader.read()
-    if (done) break
-    const lines = decoder.decode(value).trim().split('\n')
+    pending += decoder.decode(value, { stream: !done })
+    const lines = pending.split('\n')
+    pending = done ? '' : lines.pop() || ''
     for (const line of lines) {
+      if (!line.trim()) continue
       const data = JSON.parse(line)
       if (data.error) {
         checkMsg += data.error
@@ -102,6 +105,7 @@ const modelCheckHandler = async (item: any) => {
         console.debug(data.content)
       }
     }
+    if (done) break
   }
   if (!checkMsg) {
     return
