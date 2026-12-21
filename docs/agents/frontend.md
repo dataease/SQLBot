@@ -15,6 +15,8 @@ npm run build
 
 `dev` 和 `build` 都会先运行 `vue-tsc -b`。依赖变更只手动修改 `package.json`；`package-lock.json` 由 npm 命令自动生成且不入库，不要手工编辑或强制加入提交，也不要提交私有 registry 配置。
 
+仪表板富文本的 TinyMCE 核心和静态资源共用同一 npm 依赖。`vite/tinymce.ts` 按清单为开发服务器和生产构建提供模型、样式及许可声明。`public/tinymce/` 仅保留简繁体语言包。调整编辑器配置时，核对浏览器实际请求和 `dist/tinymce/` 产物。
+
 ## 代码组织
 
 | 内容 | 位置 |

@@ -6,6 +6,7 @@ import { ElementPlusResolver } from 'unplugin-vue-components-secondary/resolvers
 import path from 'path'
 import svgLoader from 'vite-svg-loader'
 import legacy from '@vitejs/plugin-legacy'
+import { tinymceAssets } from './vite/tinymce'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd())
@@ -18,6 +19,7 @@ export default defineConfig(({ mode }) => {
     base: './',
     plugins: [
       vue(),
+      tinymceAssets(),
       AutoImport({
         resolvers: [ElementPlusResolver()],
         eslintrc: {
