@@ -88,25 +88,30 @@ const modelCheckHandler = async (item: any) => {
   }, 9000)
   let checkMsg = ''
   let pending = ''
-  while (true) {
-    if (checkTimeout) {
-      break
+  const readLine = (line: string, allowIncomplete = false) => {
+    if (!line.trim()) return
+    let data
+    try {
+      data = JSON.parse(line)
+    } catch (error) {
+      if (allowIncomplete && error instanceof SyntaxError) return
+      throw error
     }
+    if (data.error) {
+      checkMsg += data.error
+    } else if (data.content) {
+      console.debug(data.content)
+    }
+  }
+  while (!checkTimeout) {
     const { done, value } = await reader.read()
     pending += decoder.decode(value, { stream: !done })
     const lines = pending.split('\n')
     pending = done ? '' : lines.pop() || ''
-    for (const line of lines) {
-      if (!line.trim()) continue
-      const data = JSON.parse(line)
-      if (data.error) {
-        checkMsg += data.error
-      } else if (data.content) {
-        console.debug(data.content)
-      }
-    }
+    for (const line of lines) readLine(line)
     if (done) break
   }
+  if (checkTimeout) readLine(pending, true)
   if (!checkMsg) {
     return
   }
