@@ -256,6 +256,22 @@ async def question_answer(session: SessionDep, current_user: CurrentUser, reques
     return await question_answer_inner(session, current_user, question, current_assistant, embedding=True)
 
 
+@router.post("/generate_sql", summary=f"{PLACEHOLDER_PREFIX}generate_sql")
+@require_permissions(permission=SqlbotPermission(type='chat', keyExpression="request_question.chat_id"))
+async def generate_sql(session: SessionDep, current_user: CurrentUser, request_question: ChatQuestionBase,
+                       current_assistant: CurrentAssistant):
+    """生成 SQL 并返回 JSON，不执行生成的查询。
+
+    :param session: 当前请求的数据库会话。
+    :param current_user: 已认证的用户及工作空间。
+    :param request_question: 目标会话 ID 和自然语言问题。
+    :param current_assistant: 请求关联的小助手上下文。
+    """
+    question = ChatQuestion(chat_id=request_question.chat_id, question=request_question.question)
+    return await question_answer_inner(session, current_user, question, current_assistant, in_chat=False,
+                                       stream=False, finish_step=ChatFinishStep.GENERATE_SQL, embedding=True)
+
+
 async def question_answer_inner(session: SessionDep, current_user: CurrentUser, request_question: ChatQuestion,
                                 current_assistant: Optional[CurrentAssistant] = None, in_chat: bool = True,
                                 stream: bool = True,
@@ -267,6 +283,10 @@ async def question_answer_inner(session: SessionDep, current_user: CurrentUser, 
         raise HTTPException(status_code=403, detail=trans('i18n_permission.permission_resource_limit'))
 
     try:
+        # SQL-only requests must never dispatch analysis or prediction commands.
+        if finish_step == ChatFinishStep.GENERATE_SQL:
+            return await stream_sql(session, current_user, request_question, current_assistant, in_chat, stream,
+                                    finish_step, embedding, return_img)
         command, text_before_command, record_id, warning_info = parse_quick_command(request_question.question)
         if command:
             # todo 对话界面下，暂不支持分析和预测，需要改造前端
