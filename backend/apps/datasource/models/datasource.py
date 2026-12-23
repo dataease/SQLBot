@@ -122,6 +122,10 @@ class DatasourceConf(BaseModel):
     timeout: int = 30
     lowVersion: bool = False
     ssl: bool = False
+    sslrootcert: str = ''
+    sslcert: str = ''
+    sslkey: str = ''
+    sslInsecureSkipVerify: bool = False
     poolSize: int = 5
     engine: str = 'hive'
     kerberosMode: bool = False
@@ -147,6 +151,10 @@ class DatasourceConf(BaseModel):
             "timeout": self.timeout,
             "lowVersion": self.lowVersion,
             "ssl": self.ssl,
+            "sslrootcert": self.sslrootcert,
+            "sslcert": self.sslcert,
+            "sslkey": self.sslkey,
+            "sslInsecureSkipVerify": self.sslInsecureSkipVerify,
             "poolSize": self.poolSize,
             "engine": self.engine,
             "kerberosMode": self.kerberosMode,

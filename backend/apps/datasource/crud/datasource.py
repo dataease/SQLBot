@@ -72,7 +72,9 @@ def seal_browser_configuration(configuration: str, previous: str | None = None) 
         retained = {field: saved[field] for field in secret_fields
                     if field not in incoming and saved.get(field)}
         # Never send a stored secret to a destination selected by the request.
-        destination = ("host", "port", "username", "database", "dbSchema", "mode", "engine", "ssl", "extraJdbc", "kerberosMode")
+        destination = ("host", "port", "username", "database", "dbSchema", "mode", "engine", "ssl",
+                       "sslrootcert", "sslcert", "sslkey", "sslInsecureSkipVerify", "extraJdbc",
+                       "kerberosMode")
         if saved.get("kerberosMode") or incoming.get("kerberosMode"):
             destination += ("kerberosPrincipal", "kerberosService", "kerberosHost", "kerberosConf")
         defaults = DatasourceConf().model_dump()
