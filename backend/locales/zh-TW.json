@@ -63,6 +63,7 @@
     "miss_default": "尚未設定預設大語言模型"
   },
   "i18n_ds_storage_unavailable": "資料來源設定儲存無法使用，請檢查儲存金鑰與設定。",
+  "i18n_ds_kerberos_reupload_required": "連線目標或 Kerberos 驗證設定已變更，請重新上傳 krb5.conf 和 keytab。",
   "i18n_ds_invalid": "資料來源連線無效",
   "i18n_ds_unsupported_file_format": "檔案格式不支援，請上傳 XLS、XLSX 或 CSV 格式的檔案。",
   "i18n_ds_upload_error": "上傳檔案失敗",
