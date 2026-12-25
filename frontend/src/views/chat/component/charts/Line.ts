@@ -8,6 +8,28 @@ import {
 } from '@/views/chat/component/charts/utils.ts'
 import { some } from 'lodash-es'
 
+function axisName(field: ChartAxis) {
+  return String(field.name ?? '').trim() || field.value
+}
+
+// Folded rows use the display name as their series key. Reserve existing labels
+// before disambiguating names that collide after trimming or field fallback.
+function lineMetrics(fields: ChartAxis[]) {
+  const labels = fields.map(axisName)
+  const reserved = new Set(labels)
+  return fields.map((field, index) => {
+    const label = labels[index]
+    let name = label
+    if (labels.indexOf(label) !== index) {
+      for (let suffix = 2; reserved.has(name); suffix++) {
+        name = `${label} (${suffix})`
+      }
+      reserved.add(name)
+    }
+    return { ...field, name }
+  })
+}
+
 export class Line extends BaseG2Chart {
   constructor(id: string) {
     super(id, 'line')
@@ -24,6 +46,10 @@ export class Line extends BaseG2Chart {
     }
 
     const x = axes.x
+    axes.y = lineMetrics(axes.y)
+    const yTitle = axes.multiQuota
+      ? String(axes.multiQuotaName ?? '').trim() || axes.y.map((field) => field.name).join(' / ')
+      : axes.y[0].name
     const { y, series, data: chartData, formatValue } = prepareChartData(axes, data)
 
     console.debug({
@@ -42,7 +68,7 @@ export class Line extends BaseG2Chart {
       },
       axis: {
         x: {
-          title: false, // x[0].name,
+          title: axisName(x[0]),
           labelFontSize: 12,
           labelAutoHide: {
             type: 'hide',
@@ -54,7 +80,7 @@ export class Line extends BaseG2Chart {
           labelAutoEllipsis: true,
         },
         y: {
-          title: false, // y[0].name,
+          title: yTitle,
           labelFormatter: (value: any) => {
             const formatted = some(axes.y, 'formatNumber') ? formatNumber(value) : value
             return String(formatted)
@@ -62,6 +88,7 @@ export class Line extends BaseG2Chart {
         },
       },
       scale: {
+        color: series.length > 0 ? { type: 'ordinal' } : undefined,
         x: {
           nice: true,
         },
