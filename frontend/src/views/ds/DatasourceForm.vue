@@ -11,7 +11,7 @@ import icon_form_outlined from '@/assets/svg/icon_form_outlined.svg'
 import FixedSizeList from 'element-plus-secondary/es/components/virtual-list/src/components/fixed-size-list.mjs'
 import { debounce } from 'lodash-es'
 import { Plus } from '@element-plus/icons-vue'
-import { haveSchema } from '@/views/ds/js/ds-type'
+import { getSupportedVersion, haveSchema } from '@/views/ds/js/ds-type'
 import { setSize } from '@/utils/utils'
 import EmptyBackground from '@/views/dashboard/common/EmptyBackground.vue'
 import icon_fileExcel_colorful from '@/assets/datasource/icon_excel.png'
@@ -162,6 +162,7 @@ const form = ref<any>({
   kerberosKeytab: '',
   kerberosConfigured: false,
 })
+const supportedVersion = computed(() => getSupportedVersion(form.value.type))
 
 const close = () => {
   dialogVisible.value = false
@@ -665,13 +666,8 @@ defineExpose({
   >
     <div v-if="isCreate && activeStep !== 2" class="model-name">
       {{ activeName }}
-      <span v-if="form.type !== 'excel'" style="margin-left: 8px; color: #8f959e; font-size: 12px">
-        <span>{{ t('ds.form.support_version') }}:&nbsp;</span>
-        <span v-if="form.type === 'sqlServer'">2012+</span>
-        <span v-else-if="form.type === 'oracle'">12+</span>
-        <span v-else-if="form.type === 'mysql'">5.6+</span>
-        <span v-else-if="form.type === 'pg'">9.6+</span>
-        <span v-else-if="form.type === 'es'">7+</span>
+      <span v-if="supportedVersion" style="margin-left: 8px; color: #8f959e; font-size: 12px">
+        {{ t('ds.form.support_version') }}:&nbsp;{{ supportedVersion }}
       </span>
     </div>
     <div class="form-content">
