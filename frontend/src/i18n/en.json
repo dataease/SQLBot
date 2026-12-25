@@ -284,7 +284,7 @@
     "password_reset_successful": "Password reset successful",
     "or": "Or",
     "refresh": "Refresh",
-    "input_limit": "Length cannot exceed {0} characters",
+    "input_limit": "Length must be {0} to {1} characters",
     "file_size_limit_error": "File size exceeds the limit (maximum {limit})"
   },
   "dashboard": {
@@ -936,7 +936,7 @@
     "expirationed": "(Expired)",
     "auth_num": "Authorized Number",
     "version": "Version",
-    "version_num": "Version {0}",
+    "version_num": "Version",
     "standard": "Community Edition",
     "enterprise": "Enterprise Edition",
     "Professional": "Professional Edition",
