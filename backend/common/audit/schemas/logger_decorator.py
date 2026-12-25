@@ -592,28 +592,27 @@ def system_log(config: Union[LogConfig, Dict]):
 
             finally:
                 # If configured to only record on success and the current status is failure, skip
-                if config.save_on_success_only and status == OperationStatus.FAILED:
-                    return
-
-                # Calculate execution time
-                execution_time = int((time.time() - start_time) * 1000)
-                # Asynchronous creation of log records
-                try:
-                    await SystemLogger.create_log_record(
-                        config=config,
-                        status=status,
-                        execution_time=execution_time,
-                        error_message=error_message,
-                        resource_id=resource_id,
-                        resource_name=resource_name,
-                        remark=remark,
-                        request=request,
-                        oid=oid,
-                        opt_type_ref=opt_type_ref,
-                        resource_info_list=resource_info_list
-                    )
-                except Exception as log_error:
-                    print(f"[SystemLogger] Log creation failed: {log_error}")
+                # Never return here: a return inside finally discards the exception being raised
+                if not (config.save_on_success_only and status == OperationStatus.FAILED):
+                    # Calculate execution time
+                    execution_time = int((time.time() - start_time) * 1000)
+                    # Asynchronous creation of log records
+                    try:
+                        await SystemLogger.create_log_record(
+                            config=config,
+                            status=status,
+                            execution_time=execution_time,
+                            error_message=error_message,
+                            resource_id=resource_id,
+                            resource_name=resource_name,
+                            remark=remark,
+                            request=request,
+                            oid=oid,
+                            opt_type_ref=opt_type_ref,
+                            resource_info_list=resource_info_list
+                        )
+                    except Exception as log_error:
+                        print(f"[SystemLogger] Log creation failed: {log_error}")
 
         @functools.wraps(func)
         def sync_wrapper(*args, **kwargs):
@@ -673,41 +672,40 @@ def system_log(config: Union[LogConfig, Dict]):
                 raise e
 
             finally:
-                if config.save_on_success_only and status == OperationStatus.FAILED:
-                    return
+                # Never return here: a return inside finally discards the exception being raised
+                if not (config.save_on_success_only and status == OperationStatus.FAILED):
+                    execution_time = int((time.time() - start_time) * 1000)
 
-                execution_time = int((time.time() - start_time) * 1000)
-
-                # In the synchronous version, we still create logs asynchronously
-                import asyncio
-                try:
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        loop.create_task(
-                            SystemLogger.create_log_record(
-                                config=config,
-                                status=status,
-                                execution_time=execution_time,
-                                error_message=error_message,
-                                resource_id=resource_id,
-                                resource_name=resource_name,
-                                request=request,
-                                resource_info_list=resource_info_list
+                    # In the synchronous version, we still create logs asynchronously
+                    import asyncio
+                    try:
+                        loop = asyncio.get_event_loop()
+                        if loop.is_running():
+                            loop.create_task(
+                                SystemLogger.create_log_record(
+                                    config=config,
+                                    status=status,
+                                    execution_time=execution_time,
+                                    error_message=error_message,
+                                    resource_id=resource_id,
+                                    resource_name=resource_name,
+                                    request=request,
+                                    resource_info_list=resource_info_list
+                                )
                             )
-                        )
-                    else:
-                        asyncio.run(
-                            SystemLogger.create_log_record(
-                                config=config,
-                                status=status,
-                                execution_time=execution_time,
-                                error_message=error_message,
-                                resource_id=resource_id,
-                                request=request
+                        else:
+                            asyncio.run(
+                                SystemLogger.create_log_record(
+                                    config=config,
+                                    status=status,
+                                    execution_time=execution_time,
+                                    error_message=error_message,
+                                    resource_id=resource_id,
+                                    request=request
+                                )
                             )
-                        )
-                except Exception as log_error:
-                    print(f"[SystemLogger] Log creation failed: {log_error}")
+                    except Exception as log_error:
+                        print(f"[SystemLogger] Log creation failed: {log_error}")
 
         # Return appropriate wrapper based on function type
         if inspect.iscoroutinefunction(func):
