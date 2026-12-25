@@ -433,6 +433,8 @@
       "kerberos_principal": "principal ของไคลเอนต์",
       "kerberos_service": "ชื่อบริการ",
       "kerberos_required": "กรอก principal ของไคลเอนต์",
+      "kerberos_files_required": "กรุณาอัปโหลด krb5.conf และ keytab",
+      "kerberos_file_required": "กรุณาอัปโหลด {file}",
       "kerberos_selected": "เลือกแล้ว",
       "kerberos_saved": "บันทึกข้อมูลรับรองแล้ว เว้นไฟล์ว่างเพื่อเก็บค่าเดิม หากเปลี่ยนการเชื่อมต่อให้อัปโหลดทั้งสองไฟล์ใหม่",
       "kerberos_upload_hint": "อัปโหลด krb5.conf (สูงสุด 64 KB) และ keytab (สูงสุด 256 KB) ระบบรับตั๋วใหม่ทุกครั้งที่เชื่อมต่อ",

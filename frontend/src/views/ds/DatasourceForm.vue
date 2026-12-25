@@ -319,8 +319,23 @@ const initForm = (item: any, editTable: boolean = false) => {
   dialogVisible.value = true
 }
 
+const validateKerberosFiles = () => {
+  const { type, kerberosMode, kerberosConfigured, kerberosConf, kerberosKeytab } = form.value
+  if (type !== 'impala' || !kerberosMode || kerberosConfigured) return true
+  if (kerberosConf && kerberosKeytab) return true
+
+  if (!kerberosConf && !kerberosKeytab) {
+    ElMessage.error(t('ds.form.kerberos_files_required'))
+  } else {
+    const file = kerberosConf ? 'keytab' : 'krb5.conf'
+    ElMessage.error(t('ds.form.kerberos_file_required', { file }))
+  }
+  return false
+}
+
 const save = async (formEl: FormInstance | undefined) => {
   if (!formEl) return
+  if (!isEditTable.value && !validateKerberosFiles()) return
   await formEl.validate(async (valid) => {
     if (valid) {
       const list = tableList.value
@@ -469,6 +484,7 @@ const buildConf = () => {
 }
 
 const check = () => {
+  if (!validateKerberosFiles()) return
   const requestObj = buildConf()
   datasourceApi.check(requestObj).then((res: any) => {
     if (res) {
@@ -497,7 +513,7 @@ const getSchema = debounce(() => {
 onBeforeUnmount(() => (saveLoading.value = false))
 
 const next = debounce(async (formEl: FormInstance | undefined) => {
-  if (!formEl) return
+  if (!formEl || !validateKerberosFiles()) return
   await formEl.validate((valid) => {
     if (valid) {
       if (form.value.type === 'excel') {

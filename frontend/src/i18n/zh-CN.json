@@ -433,6 +433,8 @@
       "kerberos_principal": "客户端 principal",
       "kerberos_service": "服务名",
       "kerberos_required": "请填写客户端 principal",
+      "kerberos_files_required": "请上传 krb5.conf 和 keytab",
+      "kerberos_file_required": "请上传 {file}",
       "kerberos_selected": "已选择",
       "kerberos_saved": "凭据已保存。不上传时保留；更改连接目标或认证配置时，请重新上传两个文件。",
       "kerberos_upload_hint": "请上传 krb5.conf（最多 64 KB）和 keytab（最多 256 KB），每次建立连接自动获取票据。",
