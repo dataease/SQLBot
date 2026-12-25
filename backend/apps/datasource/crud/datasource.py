@@ -62,15 +62,14 @@ def validate_excel_sheet_names(configuration: dict) -> list[str]:
     return names
 
 
+class KerberosReuploadRequired(DatasourceConfigurationError):
+    """A changed destination requires a fresh Kerberos profile and keytab."""
+
+
 def seal_browser_configuration(configuration: str, previous: str | None = None) -> str:
     incoming = parse_configuration(decode_legacy_configuration(configuration))
     if previous:
         saved = parse_configuration(aes_decrypt(previous))
-        secret_fields = ["password", "extraJdbc"]
-        if incoming.get("kerberosMode", saved.get("kerberosMode")):
-            secret_fields += ["kerberosConf", "kerberosKeytab"]
-        retained = {field: saved[field] for field in secret_fields
-                    if field not in incoming and saved.get(field)}
         # Never send a stored secret to a destination selected by the request.
         destination = ("host", "port", "username", "database", "dbSchema", "mode", "engine", "ssl", "extraJdbc", "kerberosMode")
         if saved.get("kerberosMode") or incoming.get("kerberosMode"):
@@ -79,11 +78,15 @@ def seal_browser_configuration(configuration: str, previous: str | None = None) 
         existing = {**defaults, **saved}
         candidate = {**existing, **incoming}
         if any(candidate[field] != existing[field] for field in destination):
-            if "kerberosKeytab" in retained and candidate.get("kerberosMode"):
-                raise DatasourceConfigurationError("Connection settings changed while retaining Kerberos credentials")
+            if (
+                candidate.get("kerberosMode")
+                and (saved.get("kerberosConf") or saved.get("kerberosKeytab"))
+                and not (incoming.get("kerberosConf") and incoming.get("kerberosKeytab"))
+            ):
+                raise KerberosReuploadRequired
             # A changed destination must never receive credentials from the old one.
             incoming.setdefault("password", "")
-            if "extraJdbc" in retained:
+            if "extraJdbc" not in incoming and saved.get("extraJdbc"):
                 incoming["extraJdbc"] = ""
         incoming = {**saved, **incoming}
     if incoming.get("kerberosMode"):

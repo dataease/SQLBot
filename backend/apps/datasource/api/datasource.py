@@ -29,7 +29,7 @@ from common.core.deps import SessionDep, CurrentUser, Trans
 from common.utils.utils import SQLBotLogUtil, safe_upload_name
 from ..crud.datasource import get_datasource_list, check_status, create_ds, update_ds, delete_ds, getTables, getFields, \
     update_table_and_fields, getTablesByDs, chooseTables, preview, updateTable, updateField, get_ds, \
-    check_status_by_id, sync_single_fields, seal_browser_configuration
+    check_status_by_id, sync_single_fields, seal_browser_configuration, KerberosReuploadRequired
 from ..crud.field import get_fields_by_table_id
 from ..crud.table import get_tables_by_ds_id
 from ..models.datasource import CoreDatasource, CreateDatasource, TableObj, CoreTable, CoreField, FieldObj, \
@@ -76,6 +76,8 @@ def _browser_configuration(session: SessionDep, user: CurrentUser, trans: Trans,
             previous = saved.configuration
     try:
         ds.configuration = seal_browser_configuration(ds.configuration, previous)
+    except KerberosReuploadRequired:
+        raise HTTPException(400, trans('i18n_ds_kerberos_reupload_required')) from None
     except DatasourceConfigurationError:
         raise HTTPException(400, trans('i18n_ds_invalid')) from None
     except DatasourceKeyError:
@@ -167,6 +169,8 @@ async def update(session: SessionDep, trans: Trans, user: CurrentUser, ds: CoreD
     def inner():
         try:
             return _safe_datasource(update_ds(session, trans, user, ds))
+        except KerberosReuploadRequired:
+            raise HTTPException(400, trans('i18n_ds_kerberos_reupload_required')) from None
         except DatasourceConfigurationError:
             raise HTTPException(400, trans('i18n_ds_invalid')) from None
         except DatasourceKeyError:
