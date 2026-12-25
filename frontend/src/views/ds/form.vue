@@ -124,12 +124,8 @@
               controls-position="right"
             />
           </el-form-item>
-          <span>
-            <span>{{ t('ds.form.support_version') }}:&nbsp;</span>
-            <span v-if="form.type === 'sqlServer'">2012+</span>
-            <span v-else-if="form.type === 'oracle'">12+</span>
-            <span v-else-if="form.type === 'mysql'">5.6+</span>
-            <span v-else-if="form.type === 'pg'">9.6+</span>
+          <span v-if="supportedVersion">
+            {{ t('ds.form.support_version') }}:&nbsp;{{ supportedVersion }}
           </span>
         </div>
       </el-form>
@@ -189,7 +185,7 @@ import type { FormInstance, FormRules } from 'element-plus-secondary'
 import FixedSizeList from 'element-plus-secondary/es/components/virtual-list/src/components/fixed-size-list.mjs'
 import { Plus } from '@element-plus/icons-vue'
 import { useCache } from '@/utils/useCache'
-import { dsType, haveSchema } from '@/views/ds/js/ds-type'
+import { dsType, getSupportedVersion, haveSchema } from '@/views/ds/js/ds-type'
 
 const { wsCache } = useCache()
 const dsFormRef = ref<FormInstance>()
@@ -259,6 +255,7 @@ const form = ref<any>({
   mode: 'service_name',
   timeout: 30,
 })
+const supportedVersion = computed(() => getSupportedVersion(form.value.type))
 
 const close = () => {
   dialogVisible.value = false

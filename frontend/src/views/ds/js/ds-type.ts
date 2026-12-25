@@ -17,20 +17,23 @@ import { i18n } from '@/i18n'
 const t = i18n.global.t
 export const dsType = [
   { label: t('ds.local_excelcsv'), value: 'excel' },
-  { label: 'MySQL', value: 'mysql' },
-  { label: 'Oracle', value: 'oracle' },
-  { label: 'PostgreSQL', value: 'pg' },
-  { label: 'SQL Server', value: 'sqlServer' },
+  { label: 'MySQL', value: 'mysql', supportedVersion: '5.6+' },
+  { label: 'Oracle', value: 'oracle', supportedVersion: '12+' },
+  { label: 'PostgreSQL', value: 'pg', supportedVersion: '9.6+' },
+  { label: 'SQL Server', value: 'sqlServer', supportedVersion: '2012+' },
   { label: 'ClickHouse', value: 'ck' },
   { label: '达梦', value: 'dm' },
   { label: 'Apache Doris', value: 'doris' },
   { label: 'AWS Redshift', value: 'redshift' },
-  { label: 'Elasticsearch', value: 'es' },
+  { label: 'Elasticsearch', value: 'es', supportedVersion: '7+' },
   { label: 'Kingbase', value: 'kingbase' },
   { label: 'StarRocks', value: 'starrocks' },
   { label: 'Apache Hive', value: 'hive' },
   { label: 'Apache Impala', value: 'impala' },
 ]
+
+export const getSupportedVersion = (type: string) =>
+  dsType.find((item) => item.value === type)?.supportedVersion
 
 export const dsTypeWithImg = [
   { name: t('ds.local_excelcsv'), type: 'excel', img: excel },
