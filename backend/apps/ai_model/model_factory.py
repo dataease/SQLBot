@@ -161,6 +161,7 @@ class OpenAIAzureLLM(BaseLLM):
             self.config.additional_params.pop("api_version")
         if deployment_name:
             self.config.additional_params.pop("deployment_name")
+        options = {"stream_usage": True, **self.config.additional_params}
         return AzureChatOpenAI(
             azure_endpoint=self.config.api_base_url,
             api_key=self.config.api_key or 'Empty',
@@ -168,7 +169,7 @@ class OpenAIAzureLLM(BaseLLM):
             api_version=api_version,
             deployment_name=deployment_name,
             streaming=True,
-            **self.config.additional_params,
+            **options,
         )
 
 
