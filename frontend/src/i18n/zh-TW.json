@@ -433,6 +433,8 @@
       "kerberos_principal": "用戶端 principal",
       "kerberos_service": "服務名稱",
       "kerberos_required": "請填寫用戶端 principal",
+      "kerberos_files_required": "請上傳 krb5.conf 和 keytab",
+      "kerberos_file_required": "請上傳 {file}",
       "kerberos_selected": "已選擇",
       "kerberos_saved": "憑證已儲存。不上傳時保留；變更連線目標或驗證設定時，請重新上傳兩個檔案。",
       "kerberos_upload_hint": "請上傳 krb5.conf（最多 64 KB）及 keytab（最多 256 KB），每次建立連線自動取得票證。",

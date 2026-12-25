@@ -433,6 +433,8 @@
       "kerberos_principal": "Client principal",
       "kerberos_service": "Service name",
       "kerberos_required": "Enter the client principal",
+      "kerberos_files_required": "Please upload krb5.conf and keytab",
+      "kerberos_file_required": "Please upload {file}",
       "kerberos_selected": "Selected",
       "kerberos_saved": "Credentials saved. Leave uploads empty to retain them. When changing connection settings, upload both files again.",
       "kerberos_upload_hint": "Upload krb5.conf (up to 64 KB) and keytab (up to 256 KB). Tickets are obtained automatically for each connection.",
