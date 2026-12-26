@@ -143,7 +143,7 @@ def records(database):
         return session.exec(select(ChatRecord).order_by(ChatRecord.id)).all()
 
 
-@pytest.mark.parametrize("entrypoint", ["chat/question", "mcp/mcp_question"])
+@pytest.mark.parametrize("entrypoint", ["chat/question", "chat/generate_sql", "mcp/mcp_question"])
 @pytest.mark.parametrize(
     ("user_id", "question"),
     [
@@ -175,6 +175,7 @@ def test_non_owner_is_denied_before_processing(
     ("entrypoint", "user_id", "expected_error"),
     [
         ("chat/question", OWNER, ACCESS_DENIED),
+        ("chat/generate_sql", OWNER, ACCESS_DENIED),
         (
             "mcp/mcp_question",
             MEMBER,
@@ -196,6 +197,25 @@ def test_existing_workspace_checks_still_reject(
     parse.assert_not_called()
     create.assert_not_called()
     assert [record.id for record in records(database)] == [ORIGINAL_RECORD]
+
+
+@pytest.mark.parametrize("question", ["sales by month", "/analysis", "/predict"])
+def test_generate_sql_stops_at_sql_for_all_questions(question_app, monkeypatch, question):
+    """Verify the SQL-only route with a test client, patched task and sample question."""
+    client, _, create = question_app
+    run = Mock()
+    monkeypatch.setattr(chat_api.LLMService, "run_task_async", run)
+    result = {"success": True, "record_id": 42, "sql": "SELECT id FROM sales"}
+    monkeypatch.setattr(chat_api.LLMService, "await_result", lambda self: iter([result]))
+
+    response = ask(client, "chat/generate_sql", OWNER, CHAT, question)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == result
+    assert create.call_args.kwargs["embedding"] is True
+    run.assert_called_once_with(
+        in_chat=False, stream=False, finish_step=chat_api.ChatFinishStep.GENERATE_SQL, return_img=True
+    )
 
 
 @pytest.mark.parametrize(
