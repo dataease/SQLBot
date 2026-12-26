@@ -55,19 +55,24 @@ def _select_tables(ranked_tables: list[dict], question: str, *, apply_limit: boo
         token = match.group()
         closing = token[-1]
         quoted_names.append((match.span(), token[1:-1].replace(closing * 2, closing)))
+
+    def candidate_spans(label: str):
+        # A fragment of a quoted identifier is not an independent name or comment.
+        spans = [
+            (a, b) for a, b in _mention_spans(question, label)
+            if not any(a < end and start < b for (start, end), _ in quoted_names)
+        ]
+        spans.extend(span for span, quoted_name in quoted_names if quoted_name == label)
+        return spans
+
     name_spans, comment_spans = {}, {}
     for table in ranked_tables:
         name = (table.get('table_name') or '').strip().lower()
         if name and name not in name_spans:
-            # Match quoted identifiers as a whole, even when the full name is not a candidate.
-            name_spans[name] = [
-                (a, b) for a, b in _mention_spans(question, name)
-                if not any(a < end and start < b for (start, end), _ in quoted_names)
-            ]
-            name_spans[name].extend(span for span, quoted_name in quoted_names if quoted_name == name)
+            name_spans[name] = candidate_spans(name)
         comment = (table.get('table_comment') or '').strip().lower()
         if comment and comment not in comment_spans:
-            comment_spans[comment] = _mention_spans(question, comment)
+            comment_spans[comment] = candidate_spans(comment)
 
     explicit_names = _longest_mentions(name_spans)
     explicit_comments = _longest_mentions(comment_spans)
