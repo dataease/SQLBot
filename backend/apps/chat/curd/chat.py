@@ -534,28 +534,40 @@ def format_record(record: ChatRecordResult):
 
     if record.sql_answer and record.sql_answer.strip() != '' and record.sql_answer.strip()[0] == '{' and \
             record.sql_answer.strip()[-1] == '}':
-        _obj = orjson.loads(record.sql_answer)
-        _dict['sql_answer'] = _obj.get('reasoning_content')
+        try:
+            _obj = orjson.loads(record.sql_answer)
+            _dict['sql_answer'] = _obj.get('reasoning_content')
+        except orjson.JSONDecodeError:
+            pass
     if record.sql_reasoning_content and record.sql_reasoning_content.strip() != '':
         _dict['sql_answer'] = record.sql_reasoning_content
     if record.chart_answer and record.chart_answer.strip() != '' and record.chart_answer.strip()[0] == '{' and \
             record.chart_answer.strip()[-1] == '}':
-        _obj = orjson.loads(record.chart_answer)
-        _dict['chart_answer'] = _obj.get('reasoning_content')
+        try:
+            _obj = orjson.loads(record.chart_answer)
+            _dict['chart_answer'] = _obj.get('reasoning_content')
+        except orjson.JSONDecodeError:
+            pass
     if record.chart_reasoning_content and record.chart_reasoning_content.strip() != '':
         _dict['chart_answer'] = record.chart_reasoning_content
     if record.analysis and record.analysis.strip() != '' and record.analysis.strip()[0] == '{' and \
             record.analysis.strip()[-1] == '}':
-        _obj = orjson.loads(record.analysis)
-        _dict['analysis_thinking'] = _obj.get('reasoning_content')
-        _dict['analysis'] = _obj.get('content')
+        try:
+            _obj = orjson.loads(record.analysis)
+            _dict['analysis_thinking'] = _obj.get('reasoning_content')
+            _dict['analysis'] = _obj.get('content')
+        except orjson.JSONDecodeError:
+            pass
     if record.analysis_reasoning_content and record.analysis_reasoning_content.strip() != '':
         _dict['analysis_thinking'] = record.analysis_reasoning_content
     if record.predict and record.predict.strip() != '' and record.predict.strip()[0] == '{' and record.predict.strip()[
         -1] == '}':
-        _obj = orjson.loads(record.predict)
-        _dict['predict'] = _obj.get('reasoning_content')
-        _dict['predict_content'] = _obj.get('content')
+        try:
+            _obj = orjson.loads(record.predict)
+            _dict['predict'] = _obj.get('reasoning_content')
+            _dict['predict_content'] = _obj.get('content')
+        except orjson.JSONDecodeError:
+            pass
     if record.predict_reasoning_content and record.predict_reasoning_content.strip() != '':
         _dict['predict'] = record.predict_reasoning_content
     if record.data and record.data.strip() != '':
