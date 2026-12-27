@@ -2076,7 +2076,8 @@ def request_picture(chat_id: int, record_id: int, chart: dict, data: dict):
     except Exception as e:
         _error = e
 
-    request_path = urllib.parse.urljoin(settings.SERVER_IMAGE_HOST, f"{file_name}.png")
+    base_url = f"{settings.SERVER_IMAGE_HOST.rstrip('/')}/" if settings.SERVER_IMAGE_HOST else ""
+    request_path = urllib.parse.urljoin(base_url, f"{file_name}.png")
 
     return request_path, _error
 
