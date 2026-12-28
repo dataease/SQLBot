@@ -10,7 +10,8 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from fastapi_mcp import FastApiMCP
-from apps.mcp.preview import tool_client
+from apps.mcp.download import tool_client
+from apps.mcp.mcp import download_router
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.cors import CORSMiddleware
@@ -227,6 +228,8 @@ mcp_app.add_middleware(McpClientIpForwardMiddleware)
 images_path = settings.MCP_IMAGE_PATH
 os.makedirs(images_path, exist_ok=True)
 mcp_app.mount("/images", StaticFiles(directory=images_path), name="images")
+
+mcp_app.include_router(download_router)
 
 mcp = FastApiMCP(
     app,

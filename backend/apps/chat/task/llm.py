@@ -41,7 +41,7 @@ from apps.chat.curd.chat import save_question, save_sql_answer, save_sql, \
 from apps.chat.models.chat_model import ChatMcp, ChatQuestion, ChatRecord, Chat, RenameChat, ChatLog, OperationEnum, \
     ChatFinishStep, AxisObj, SystemPromptMessage, HumanPromptMessage, AIPromptMessage
 from apps.chat.task.question_completion import QuestionCompletion
-from apps.mcp.preview import Table, preview, tool_request
+from apps.mcp.download import oversized_table, tool_request, tool_result
 from apps.data_training.curd.data_training import get_training_template
 from apps.datasource.crud.datasource import get_table_schema, get_tables_sample_data
 from apps.datasource.crud.permission import get_row_permission_filters, is_normal_user
@@ -1476,23 +1476,23 @@ class LLMService:
                        finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True):
         if in_chat:
             stream = True
-        limit_response = tool_request.get() and isinstance(self.chat_question, ChatMcp)
-        self.future = executor.submit(self.run_task_cache, in_chat, stream, finish_step, return_img, limit_response)
+        as_tool = tool_request.get() and isinstance(self.chat_question, ChatMcp)
+        self.future = executor.submit(self.run_task_cache, in_chat, stream, finish_step, return_img, as_tool)
 
     def run_task_cache(self, in_chat: bool = True, stream: bool = True,
                        finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True,
-                       limit_response: bool = False):
-        chunks = self.run_task(in_chat, stream, finish_step, return_img, limit_response)
-        if limit_response:
+                       as_tool: bool = False):
+        chunks = self.run_task(in_chat, stream, finish_step, return_img, as_tool)
+        if as_tool:
             parts = list(chunks)
-            self.chunk_list.append(preview(parts, stream, self.record.id, self.saved_rows))
+            self.chunk_list.append(tool_result(parts, stream, self.current_user.id, self.record.id, self.saved_rows))
             return
         for chunk in chunks:
             self.chunk_list.append(chunk)
 
     def run_task(self, in_chat: bool = True, stream: bool = True,
                  finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True,
-                 limit_response: bool = False):
+                 as_tool: bool = False):
         self.saved_rows = 0
         json_result: Dict[str, Any] = {'success': True}
         _session = None
@@ -1744,14 +1744,13 @@ class LLMService:
 
                     if not md_data or not _fields_list:
                         yield 'The SQL execution result is empty.\n\n'
+                    elif as_tool and oversized_table(md_data):
+                        yield None
                     else:
-                        if limit_response:
-                            yield Table(md_data, _fields_list)
-                        else:
-                            df = pd.DataFrame(md_data, columns=_fields_list)
-                            df_safe = DataFormat.safe_convert_to_string(df)
-                            markdown_table = df_safe.to_markdown(index=False)
-                            yield markdown_table + '\n\n'
+                        df = pd.DataFrame(md_data, columns=_fields_list)
+                        df_safe = DataFormat.safe_convert_to_string(df)
+                        markdown_table = df_safe.to_markdown(index=False)
+                        yield markdown_table + '\n\n'
 
             if in_chat:
                 yield 'data:' + orjson.dumps({'type': 'finish'}).decode() + '\n\n'

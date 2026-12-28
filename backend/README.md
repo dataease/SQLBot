@@ -60,3 +60,9 @@ KDC 地址支持受限的 tcp/host:port、udp/host:port 写法（仅限 realms �
 Impala SQL 模板按实际版本选择函数、表达式及查询结构，不固定版本范围或函数白名单。可使用当前版本内置函数，以及上下文明确提供签名和用途的 UDF/UDAF；版本未知时优先采用已知成熟语法，对不确定能力明确说明。不保证所有版本或函数均已实机验收，也不会自动检索外部函数文档。Kerberos 工作进程在认证成功后将数据库执行错误单独返回，保留受限长度、已过滤凭据/临时路径的数据库诊断；认证与建连失败仍返回通用错误。
 
 Impala 的提示词引擎信息通过内部 SELECT VERSION() 获取实际版本，通过现有 <Info>/<db-engine> 进入提示词，Impala 的 other_rule 引用该引擎信息；获取失败时采用版本未知策略。Impala 模板明确区分认证/连接协议与 SQL 方言，要求历史示例和召回 SQL 服从实际版本。修改模板后需要重启后端以清除模板缓存。
+
+## MCP 大结果下载
+
+通过 SSE 调用 `mcp_question` 时，工具响应按 JSON-RPC 序列化后的 UTF-8 字节数检查大小，给请求 ID 和 SSE 封装预留 4 KiB。超过预算时，`stream=true` 返回 Markdown 下载链接，`stream=false` 返回 `download_url`、`record_id` 和 `saved_rows`。下载接口按会话记录生成 UTF-8 Markdown 表格，包含全部已保存行。系统的 1000 行保存限制仍然生效。
+
+链接有效期为 15 分钟。使用同一用户的 MCP 访问令牌发送 `GET` 请求，设置 `Authorization: Bearer <access_token>`。服务端检查链接签名、用户、工作空间和记录归属。下载地址使用 `SERVER_IMAGE_HOST` 配置的 MCP 公网地址及路径前缀。使用默认占位配置时，客户端应将相对链接解析到当前 MCP 服务地址。发送令牌前，请确认链接指向受信任的 SQLBot 服务。

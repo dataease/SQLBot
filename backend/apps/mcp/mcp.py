@@ -2,19 +2,24 @@
 # Date: 2025/7/1
 import json
 from datetime import timedelta
-from typing import Optional
+from typing import Annotated, Optional
 
 import jwt
+import orjson
+from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
-from fastapi import HTTPException, status, APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Path, status
 # from fastapi.security import OAuth2PasswordBearer
 from jwt.exceptions import InvalidTokenError
 from pydantic import ValidationError
 from sqlmodel import select
 
+from apps.chat.curd.chat import get_chat_record_for_user
+from apps.mcp.download import markdown_rows, valid_link
 from apps.chat.api.chat import create_chat, question_answer_inner
 from apps.chat.models.chat_model import ChatMcp, CreateChat, ChatStart, McpQuestion, McpAssistant, ChatQuestion, \
-    ChatFinishStep, McpDs, ChatToken, WsMcp, Chat
+    ChatFinishStep, McpDs, ChatToken, WsMcp, Chat, ChatRecord
 from apps.datasource.crud.datasource import get_datasource_list
 from apps.system.crud.aimodel_manage import get_ai_model_list_by_workspace
 from apps.system.crud.user import authenticate, upgrade_password, user_ws_options
@@ -90,6 +95,44 @@ def get_user(session: SessionDep, token: str):
     if session_user.status != 1:
         raise HTTPException(status_code=400, detail="Inactive user")
     return session_user
+
+
+download_router = APIRouter()
+
+
+@download_router.get("/mcp/results/{record_id}.md")
+async def download_result(
+    session: SessionDep, trans: Trans,
+    record_id: Annotated[int, Path(gt=0, le=2**63 - 1)],
+    expires: int, proof: str,
+    credentials: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())],
+):
+    user = get_user(session, credentials.credentials)
+    if not valid_link(user.id, record_id, expires, proof):
+        raise HTTPException(403, "Invalid or expired download link")
+    workspace = session.exec(
+        select(Chat.oid).join(ChatRecord, ChatRecord.chat_id == Chat.id)
+        .where(ChatRecord.id == record_id, Chat.create_by == user.id)
+    ).first()
+    if workspace is None or workspace not in {ws.id for ws in await user_ws_options(session, user.id, trans)}:
+        raise HTTPException(404, "Record not found")
+    user.oid = workspace
+    record = get_chat_record_for_user(session, user, record_id)
+    if not record or not record.finish or not record.data:
+        raise HTTPException(404, "Record not found")
+    try:
+        data = orjson.loads(record.data)
+    except orjson.JSONDecodeError:
+        raise HTTPException(404, "Result unavailable") from None
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+        raise HTTPException(404, "Result unavailable")
+    fields = list(dict.fromkeys(key for row in rows for key in row))
+    return StreamingResponse(
+        markdown_rows(rows, fields), media_type="text/markdown",
+        headers={"Content-Disposition": f'attachment; filename="sqlbot-{record_id}.md"',
+                 "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post("/mcp_start", operation_id="mcp_start")

@@ -230,3 +230,59 @@ def test_owner_can_continue_question_flow(
         expected_question,
     )
     assert record.regenerate_record_id == regenerated_id
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_mcp_markdown_download(question_app, monkeypatch, stream):
+    from apps.mcp import download
+
+    client, database, create = question_app
+    client.app.include_router(mcp.download_router)
+    monkeypatch.setattr(download.settings, "SERVER_IMAGE_HOST", "https://example.invalid/images/")
+    rows = [{"id": 1, "value": "中|<tag>\n" + "x" * download.MAX_BYTES},
+            {"id": 2, "value": "last"}]
+    with Session(database) as session:
+        record = session.get(ChatRecord, ORIGINAL_RECORD)
+        record.data = json.dumps({"data": rows})
+        record.finish = True
+        session.commit()
+
+    image = "https://example.invalid/images/plot.png"
+    payload = {"success": True, "record_id": ORIGINAL_RECORD, "data": {"data": rows}, "image_url": image}
+    chunks = [rows[0]["value"], f"![bar]({image})"] if stream else [payload]
+    result = download.tool_result(chunks, stream, OWNER, ORIGINAL_RECORD, len(rows))
+    text = result if stream else json.dumps(result, indent=2, ensure_ascii=False)
+    assert download.fits(text)
+    if stream:
+        assert download.oversized_table([list(rows[0].values())])
+        assert download.tool_result([None, chunks[-1]], True, OWNER, ORIGINAL_RECORD, 2).startswith("Record ID:")
+    assert image in text
+    url = result.split("](")[1].split(")")[0] if stream else result["download_url"]
+    assert url.startswith("https://example.invalid/mcp/results/")
+    assert "x" * 100 not in text
+    headers = {"test-user": str(OWNER), "Authorization": f"Bearer {OWNER}"}
+    response = client.get(url, headers=headers)
+    assert response.status_code == 200
+    assert "attachment" in response.headers["content-disposition"]
+    assert response.text.startswith("| id | value |\n| --- | --- |\n| 1 | 中\\|&lt;tag&gt;<br>")
+    assert response.text.count("x") == download.MAX_BYTES
+    assert response.text.endswith("| 2 | last |\n")
+    assert client.get(url, headers={"test-user": str(OWNER)}).status_code in (401, 403)
+    assert client.get(url, headers={**headers, "Authorization": f"Bearer {MEMBER}"}).status_code == 403
+    assert client.get(url + "0", headers=headers).status_code == 403
+    with Session(database) as session:
+        session.get(Chat, CHAT).oid = 999
+        session.commit()
+    assert client.get(url, headers=headers).status_code == 404
+    monkeypatch.setattr(download, "LINK_SECONDS", -1)
+    assert client.get(download.download_url(OWNER, ORIGINAL_RECORD), headers=headers).status_code == 403
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_mcp_small_response_preserves_format(stream):
+    from apps.mcp.download import tool_result
+
+    payload = {"success": True, "data": {"data": [{"value": "小结果"}]}}
+    chunks = ["header\n", "小结果"] if stream else [payload]
+    assert tool_result(chunks, stream, OWNER, ORIGINAL_RECORD, 1) == ("header\n小结果" if stream else payload)
