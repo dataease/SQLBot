@@ -43,7 +43,8 @@ class CheckedConnection:
 
 
 class CheckedDriver:
-    def __init__(self, driver, probe_sql="SELECT 1"):
+    def __init__(self, driver, probe_sql="SELECT 1", *, connect=None):
+        self._connect = connect or driver.connect
         self._driver = driver
         self._probe_sql = probe_sql
 
@@ -52,5 +53,5 @@ class CheckedDriver:
 
     def connect(self, *args, **kwargs):
         return CheckedConnection(
-            self._driver.connect(*args, **kwargs), self._driver, self._probe_sql
+            self._connect(*args, **kwargs), self._driver, self._probe_sql
         )

@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import urllib.parse
+from contextlib import closing
 from datetime import datetime, date, time, timedelta
 from decimal import Decimal
 from typing import Literal, Optional, List
@@ -290,6 +291,17 @@ def get_session(ds: CoreDatasource | AssistantOutDsSchema):
     return session()
 
 
+def _connect_kingbase(**kwargs):
+    connection = psycopg2.connect(**kwargs)
+    try:
+        # Some Kingbase compatibility modes reject psycopg2's implicit BEGIN.
+        connection.autocommit = True
+    except Exception:
+        connection.close()
+        raise
+    return connection
+
+
 def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: dict = {}, use_pool: bool = False):
     conf = DatasourceConf(**json.loads(aes_decrypt(ds.configuration)))
     if getattr(conf, 'kerberosMode', False):
@@ -365,13 +377,13 @@ def get_driver_connection(ds: CoreDatasource | AssistantOutDsSchema, db_config: 
             )
     elif equals_ignore_case(ds.type, 'kingbase'):
         if not use_pool:
-            conn = psycopg2.connect(host=conf.host, port=conf.port, database=conf.database, user=conf.username,
+            conn = _connect_kingbase(host=conf.host, port=conf.port, database=conf.database, user=conf.username,
                                     password=conf.password,
                                     options=f"-c statement_timeout={conf.timeout * 1000}",
                                     **conn_conf)
         else:
             conn = PooledDB(
-                creator=CheckedDriver(psycopg2),
+                creator=CheckedDriver(psycopg2, connect=_connect_kingbase),
                 host=conf.host,
                 port=conf.port,
                 database=conf.database,
@@ -482,10 +494,10 @@ def check_connection(trans: Optional[Trans], ds: CoreDatasource | AssistantOutDs
                         raise HTTPException(status_code=500, detail=trans('i18n_ds_invalid') + f': {e.args}')
                     return False
         elif equals_ignore_case(ds.type, 'kingbase'):
-            with psycopg2.connect(host=conf.host, port=conf.port, database=conf.database,
+            with closing(_connect_kingbase(host=conf.host, port=conf.port, database=conf.database,
                                   user=conf.username,
                                   password=conf.password,
-                                  connect_timeout=10, **extra_config_dict) as conn, conn.cursor() as cursor:
+                                  connect_timeout=10, **extra_config_dict)) as conn, conn.cursor() as cursor:
                 try:
                     cursor.execute('select 1')
                     SQLBotLogUtil.info("success")
@@ -611,7 +623,7 @@ def get_schema(ds: CoreDatasource):
                 res_list = [item[0] for item in res]
                 return res_list
         elif equals_ignore_case(ds.type, 'kingbase'):
-            with get_driver_connection(ds) as conn, conn.cursor() as cursor:
+            with closing(get_driver_connection(ds)) as conn, conn.cursor() as cursor:
                 cursor.execute("""SELECT nspname
                                   FROM pg_namespace""")
                 res = cursor.fetchall()
@@ -705,7 +717,7 @@ def get_tables(ds: CoreDatasource, *, include_comments: bool = True, comment_tab
                 res_list = [TableSchema(*item) for item in res]
                 return res_list
         elif equals_ignore_case(ds.type, 'kingbase'):
-            with get_driver_connection(ds) as conn, conn.cursor() as cursor:
+            with closing(get_driver_connection(ds)) as conn, conn.cursor() as cursor:
                 cursor.execute(sql, (sql_param,))
                 res = cursor.fetchall()
                 res_list = [TableSchema(*item) for item in res]
