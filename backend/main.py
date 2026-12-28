@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from fastapi_mcp import FastApiMCP
+from apps.mcp.preview import tool_client
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.cors import CORSMiddleware
@@ -229,6 +230,7 @@ mcp_app.mount("/images", StaticFiles(directory=images_path), name="images")
 
 mcp = FastApiMCP(
     app,
+    http_client=tool_client(app),
     name="SQLBot MCP Server",
     description="SQLBot MCP Server",
     # Keep generic validation errors and verbose JSON schemas out of tool descriptions.

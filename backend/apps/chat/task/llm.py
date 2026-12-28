@@ -38,9 +38,10 @@ from apps.chat.curd.chat import save_question, save_sql_answer, save_sql, \
     get_chat_chart_data, list_generate_sql_logs, list_generate_chart_logs, start_log, end_log, \
     get_last_execute_sql_error, format_json_data, format_chart_fields, get_chat_brief_generate, get_chat_predict_data, \
     get_chat_chart_config, trigger_log_error
-from apps.chat.models.chat_model import ChatQuestion, ChatRecord, Chat, RenameChat, ChatLog, OperationEnum, \
+from apps.chat.models.chat_model import ChatMcp, ChatQuestion, ChatRecord, Chat, RenameChat, ChatLog, OperationEnum, \
     ChatFinishStep, AxisObj, SystemPromptMessage, HumanPromptMessage, AIPromptMessage
 from apps.chat.task.question_completion import QuestionCompletion
+from apps.mcp.preview import Table, preview, tool_request
 from apps.data_training.curd.data_training import get_training_template
 from apps.datasource.crud.datasource import get_table_schema, get_tables_sample_data
 from apps.datasource.crud.permission import get_row_permission_filters, is_normal_user
@@ -1475,15 +1476,24 @@ class LLMService:
                        finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True):
         if in_chat:
             stream = True
-        self.future = executor.submit(self.run_task_cache, in_chat, stream, finish_step, return_img)
+        limit_response = tool_request.get() and isinstance(self.chat_question, ChatMcp)
+        self.future = executor.submit(self.run_task_cache, in_chat, stream, finish_step, return_img, limit_response)
 
     def run_task_cache(self, in_chat: bool = True, stream: bool = True,
-                       finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True):
-        for chunk in self.run_task(in_chat, stream, finish_step, return_img):
+                       finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True,
+                       limit_response: bool = False):
+        chunks = self.run_task(in_chat, stream, finish_step, return_img, limit_response)
+        if limit_response:
+            parts = list(chunks)
+            self.chunk_list.append(preview(parts, stream, self.record.id, self.saved_rows))
+            return
+        for chunk in chunks:
             self.chunk_list.append(chunk)
 
     def run_task(self, in_chat: bool = True, stream: bool = True,
-                 finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True):
+                 finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True,
+                 limit_response: bool = False):
+        self.saved_rows = 0
         json_result: Dict[str, Any] = {'success': True}
         _session = None
         try:
@@ -1663,6 +1673,7 @@ class LLMService:
             result["data"] = _data
 
             self.save_sql_data(session=_session, data_obj=result)
+            self.saved_rows = len(result.get("data") or [])
             if in_chat:
                 yield 'data:' + orjson.dumps({'content': 'execute-success', 'type': 'sql-data'}).decode() + '\n\n'
             if not stream:
@@ -1734,10 +1745,13 @@ class LLMService:
                     if not md_data or not _fields_list:
                         yield 'The SQL execution result is empty.\n\n'
                     else:
-                        df = pd.DataFrame(md_data, columns=_fields_list)
-                        df_safe = DataFormat.safe_convert_to_string(df)
-                        markdown_table = df_safe.to_markdown(index=False)
-                        yield markdown_table + '\n\n'
+                        if limit_response:
+                            yield Table(md_data, _fields_list)
+                        else:
+                            df = pd.DataFrame(md_data, columns=_fields_list)
+                            df_safe = DataFormat.safe_convert_to_string(df)
+                            markdown_table = df_safe.to_markdown(index=False)
+                            yield markdown_table + '\n\n'
 
             if in_chat:
                 yield 'data:' + orjson.dumps({'type': 'finish'}).decode() + '\n\n'
