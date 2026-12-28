@@ -483,8 +483,14 @@ const buildConf = () => {
   return obj
 }
 
-const check = () => {
-  if (!validateKerberosFiles()) return
+const validateConnection = async (formEl: FormInstance | undefined) => {
+  if (!formEl) return false
+  const valid = await formEl.validate(() => {})
+  return valid && validateKerberosFiles()
+}
+
+const check = async () => {
+  if (!(await validateConnection(dsFormRef.value))) return
   const requestObj = buildConf()
   datasourceApi.check(requestObj).then((res: any) => {
     if (res) {
@@ -513,42 +519,38 @@ const getSchema = debounce(() => {
 onBeforeUnmount(() => (saveLoading.value = false))
 
 const next = debounce(async (formEl: FormInstance | undefined) => {
-  if (!formEl || !validateKerberosFiles()) return
-  await formEl.validate((valid) => {
-    if (valid) {
-      if (form.value.type === 'excel') {
-        // next, show tables
-        if (excelUploadSuccess.value) {
-          emit('changeActiveStep', props.activeStep + 1)
-        }
-      } else {
-        if (checkLoading.value) return
-        // check status if success do next
-        const requestObj = buildConf()
-        checkLoading.value = true
-        datasourceApi
-          .check(requestObj)
-          .then((res: boolean) => {
-            if (res) {
-              emit('changeActiveStep', props.activeStep + 1)
-              // request tables
-              datasourceApi.getTablesByConf(requestObj).then((res: any) => {
-                tableList.value = res
-              })
-            } else {
-              ElMessage({
-                message: t('ds.form.connect.failed'),
-                type: 'error',
-                showClose: true,
-              })
-            }
-          })
-          .finally(() => {
-            checkLoading.value = false
-          })
-      }
+  if (!(await validateConnection(formEl))) return
+  if (form.value.type === 'excel') {
+    // next, show tables
+    if (excelUploadSuccess.value) {
+      emit('changeActiveStep', props.activeStep + 1)
     }
-  })
+  } else {
+    if (checkLoading.value) return
+    // check status if success do next
+    const requestObj = buildConf()
+    checkLoading.value = true
+    datasourceApi
+      .check(requestObj)
+      .then((res: boolean) => {
+        if (res) {
+          emit('changeActiveStep', props.activeStep + 1)
+          // request tables
+          datasourceApi.getTablesByConf(requestObj).then((res: any) => {
+            tableList.value = res
+          })
+        } else {
+          ElMessage({
+            message: t('ds.form.connect.failed'),
+            type: 'error',
+            showClose: true,
+          })
+        }
+      })
+      .finally(() => {
+        checkLoading.value = false
+      })
+  }
 }, 300)
 
 const preview = debounce(() => {
@@ -835,7 +837,12 @@ defineExpose({
               :label="t('ds.form.kerberos_principal')"
               prop="kerberosPrincipal"
               :rules="[
-                { required: true, message: t('ds.form.kerberos_required'), trigger: 'blur' },
+                {
+                  required: true,
+                  whitespace: true,
+                  message: t('ds.form.kerberos_principal_hint'),
+                  trigger: 'blur',
+                },
               ]"
             >
               <el-input
