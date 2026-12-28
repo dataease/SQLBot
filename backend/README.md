@@ -65,4 +65,4 @@ Impala 的提示词引擎信息通过内部 SELECT VERSION() 获取实际版本�
 
 通过 SSE 调用 `mcp_question` 时，工具响应按 JSON-RPC 序列化后的 UTF-8 字节数检查大小，给请求 ID 和 SSE 封装预留 4 KiB。超过预算时，`stream=true` 返回 Markdown 下载链接，`stream=false` 返回 `download_url`、`record_id` 和 `saved_rows`。下载接口按会话记录生成 UTF-8 Markdown 表格，包含全部已保存行。系统的 1000 行保存限制仍然生效。
 
-链接有效期为 15 分钟。使用同一用户的 MCP 访问令牌发送 `GET` 请求，设置 `Authorization: Bearer <access_token>`。服务端检查链接签名、用户、工作空间和记录归属。下载链接从 `SERVER_IMAGE_HOST` 提取服务地址及代理前缀，例如配置为 `https://example.com/proxy/images/` 时，下载路径为 `/proxy/results/{record_id}.md`。部署时请将默认占位地址替换为客户端可访问的地址，并将下载请求转发到 MCP 服务。发送令牌前，请确认链接指向受信任的 SQLBot 服务。
+链接有效期为 15 分钟。浏览器可直接打开签名链接下载。链接在有效期内授予持有者该记录的下载权限，请通过 HTTPS 传输并避免转发。服务端检查签名、用户状态、工作空间和记录归属。若请求携带 MCP 访问令牌，令牌用户必须与签名用户一致。下载链接从 `SERVER_IMAGE_HOST` 提取服务地址及代理前缀，例如配置为 `https://example.com/proxy/images/` 时，下载路径为 `/proxy/results/{record_id}.md`。部署时请将默认占位地址替换为客户端可访问的地址，并将下载请求转发到 MCP 服务。

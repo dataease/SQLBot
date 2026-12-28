@@ -238,6 +238,8 @@ def test_mcp_markdown_download(question_app, monkeypatch, stream):
 
     client, database, create = question_app
     client.app.include_router(mcp.download_router)
+    user = mcp.UserModel(id=OWNER, oid=WORKSPACE, status=1)
+    monkeypatch.setattr(mcp, "get_db_user", lambda **kwargs: user)
     monkeypatch.setattr(download.settings, "SERVER_IMAGE_HOST", "https://example.invalid/images/")
     rows = [{"id": 1, "value": "中|<tag>\n" + "x" * download.MAX_BYTES},
             {"id": 2, "value": "last"}]
@@ -260,14 +262,18 @@ def test_mcp_markdown_download(question_app, monkeypatch, stream):
     url = result.split("](")[1].split(")")[0] if stream else result["download_url"]
     assert url.startswith("https://example.invalid/results/")
     assert "x" * 100 not in text
-    headers = {"test-user": str(OWNER), "Authorization": f"Bearer {OWNER}"}
+    headers = {"test-user": str(OWNER)}
     response = client.get(url, headers=headers)
     assert response.status_code == 200
     assert "attachment" in response.headers["content-disposition"]
     assert response.text.startswith("| id | value |\n| --- | --- |\n| 1 | 中\\|&lt;tag&gt;<br>")
     assert response.text.count("x") == download.MAX_BYTES
     assert response.text.endswith("| 2 | last |\n")
-    assert client.get(url, headers={"test-user": str(OWNER)}).status_code in (401, 403)
+    assert client.get(url.replace(f"uid={OWNER}", f"uid={MEMBER}"), headers=headers).status_code == 403
+    assert client.get(url.replace(f"/{ORIGINAL_RECORD}.md", "/999.md"), headers=headers).status_code == 403
+    user.status = 0
+    assert client.get(url, headers=headers).status_code == 403
+    user.status = 1
     assert client.get(url, headers={**headers, "Authorization": f"Bearer {MEMBER}"}).status_code == 403
     assert client.get(url + "0", headers=headers).status_code == 403
     with Session(database) as session:

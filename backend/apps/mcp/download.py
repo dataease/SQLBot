@@ -33,7 +33,7 @@ def tool_client(app):
 
 
 def signature(user_id, record_id, expires):
-    message = f"sqlbot:mcp-download:v1:{user_id}:{record_id}:{expires}".encode()
+    message = f"sqlbot:mcp-download:v2:{user_id}:{record_id}:{expires}".encode()
     return hmac.digest(settings.SECRET_KEY.encode(), message, "sha256").hex()
 
 
@@ -44,7 +44,7 @@ def valid_link(user_id, record_id, expires, proof):
 def download_url(user_id, record_id):
     expires = int(time.time()) + LINK_SECONDS
     proof = signature(user_id, record_id, expires)
-    path = f"results/{record_id}.md?expires={expires}&proof={proof}"
+    path = f"results/{record_id}.md?uid={user_id}&expires={expires}&proof={proof}"
     images = urlsplit(settings.SERVER_IMAGE_HOST)
     prefix = images.path.rstrip("/").removesuffix("/images")
     base_url = images._replace(path=f"{prefix}/", query="", fragment="").geturl()

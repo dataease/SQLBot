@@ -9,7 +9,7 @@ import orjson
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 # from fastapi.security import OAuth2PasswordBearer
 from jwt.exceptions import InvalidTokenError
 from pydantic import ValidationError
@@ -104,20 +104,25 @@ download_router = APIRouter()
 async def download_result(
     session: SessionDep, trans: Trans,
     record_id: Annotated[int, Path(gt=0, le=2**63 - 1)],
+    uid: Annotated[int, Query(gt=0, le=2**63 - 1)],
     expires: int, proof: str,
-    credentials: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
 ):
-    user = get_user(session, credentials.credentials)
-    if not valid_link(user.id, record_id, expires, proof):
+    if not valid_link(uid, record_id, expires, proof):
         raise HTTPException(403, "Invalid or expired download link")
+    if credentials:
+        user = get_user(session, credentials.credentials)
+    else:
+        user = get_db_user(session=session, user_id=uid)
+    if not user or user.id != uid or user.status != 1:
+        raise HTTPException(403, "Download access denied")
     workspace = session.exec(
         select(Chat.oid).join(ChatRecord, ChatRecord.chat_id == Chat.id)
         .where(ChatRecord.id == record_id, Chat.create_by == user.id)
     ).first()
     if workspace is None or workspace not in {ws.id for ws in await user_ws_options(session, user.id, trans)}:
         raise HTTPException(404, "Record not found")
-    user.oid = workspace
-    record = get_chat_record_for_user(session, user, record_id)
+    record = get_chat_record_for_user(session, user.model_copy(update={"oid": workspace}), record_id)
     if not record or not record.finish or not record.data:
         raise HTTPException(404, "Record not found")
     try:
@@ -131,7 +136,8 @@ async def download_result(
     return StreamingResponse(
         markdown_rows(rows, fields), media_type="text/markdown",
         headers={"Content-Disposition": f'attachment; filename="sqlbot-{record_id}.md"',
-                 "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+                 "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+                 "X-Content-Type-Options": "nosniff"},
     )
 
 
