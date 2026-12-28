@@ -1,8 +1,4 @@
 <template>
-  <div v-if="platformLoginMsg" role="alert">
-    <p>{{ platformLoginMsg }}</p>
-    <el-button @click="retryPlatformLogin">{{ t('login.retry_login') }}</el-button>
-  </div>
   <div v-if="loginCategory.qrcode" :class="{ 'de-qr-hidden': !qrStatus }">
     <QrTab
       v-if="qrStatus"
@@ -55,6 +51,7 @@
 
 <script lang="ts" setup>
 import { ref, onMounted, nextTick, computed } from 'vue'
+import { ElMessage } from 'element-plus-secondary'
 import QrcodeLdap from './QrcodeLdap.vue'
 import LdapLoginForm from './LdapLoginForm.vue'
 
@@ -99,11 +96,6 @@ interface RedirectDialogResult {
   cancel: (reason?: string) => void
 }
 
-const platformLoginMsg = ref('')
-const retryPlatformLogin = () => {
-  // Start fresh: an authorization code must never be replayed on retry.
-  window.location.href = getSQLBotAddr() + window.location.hash
-}
 const { wsCache } = useCache()
 const userStore = useUserStore()
 const qrStatus = ref(false)
@@ -349,9 +341,11 @@ const third_party_authentication = (state?: string) => {
     })
     .catch(() => {
       userStore.setToken('')
-      // Do not render raw server/database errors, which may contain credentials.
-      platformLoginMsg.value = t('login.platform_login_failed')
       updateLoading(false, 0)
+      // Drop the used authorization code without restarting the default SSO flow.
+      window.history.replaceState(window.history.state, '', getSQLBotAddr() + window.location.hash)
+      // Do not render raw server/database errors, which may contain credentials.
+      ElMessage.error(t('login.platform_login_failed'))
     })
   return findKey
 }

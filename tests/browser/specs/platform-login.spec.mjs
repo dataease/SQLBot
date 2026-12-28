@@ -11,17 +11,27 @@ for (const [lang, message, retry] of [
 ]) test(`callback failure ends loading and permits fresh login (${lang})`, async ({ page }) => {
   await setup(page)
   let calls = 0
+  let documents = 0
+  page.on('request', request => {
+    if (request.resourceType() === 'document') documents++
+  })
   await page.route('**/api/v1/system/platform/sso/6', async r => {
     calls++
     await r.fulfill({ status: 503, json: 'synthetic-private-token-in-unsafe-old-error' })
   })
   await page.goto(`/?lang=${lang}&code=synthetic-code&state=fit2cloud-wecom-qr#/login`)
   await expect(page.getByRole('status')).toHaveText('login ready')
-  await expect(page.getByRole('alert')).toContainText(message)
+  const toast = page.locator('.ed-message--error')
+  await expect(toast).toHaveText(message)
   await expect(page.locator('body')).not.toContainText('synthetic-private-token-in-unsafe-old-error')
-  await page.getByRole('button', { name: retry, exact: true }).click()
-  await expect(page).not.toHaveURL(/code=/)
+  await expect(page.locator('#app [role="alert"]')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: retry, exact: true })).toHaveCount(0)
+  await expect(page).toHaveURL('/#/login')
+  await expect(toast).toHaveCount(0)
+  expect(documents).toBe(1)
+  await page.reload()
   await expect(page.getByRole('status')).toHaveText('login ready')
+  await expect(page.getByRole('alert')).toHaveCount(0)
   expect(calls).toBe(1)
 })
 test('successful callback retains token and navigates', async ({ page }) => {

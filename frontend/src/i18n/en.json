@@ -1036,7 +1036,6 @@
   },
   "login": {
     "platform_login_failed": "Login failed. Please try again or contact the administrator.",
-    "retry_login": "Log in again",
     "default_login": "Default",
     "ldap_login": "LDAP Login",
     "account_login": "Account Login",
