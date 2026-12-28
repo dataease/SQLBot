@@ -3,6 +3,8 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 import pandas as pd
 
 FIELD_TYPE_MAP = {
+    'Int64': 'int',
+    'Float64': 'float',
     'int64': 'int',
     'int32': 'int',
     'float64': 'float',
@@ -107,6 +109,9 @@ def _preview_records(df: pd.DataFrame, max_rows: int) -> list[dict]:
         for column, value in record.items():
             if pd.isna(value):
                 record[column] = None
+            elif isinstance(value, int) and abs(value) >= 2**53:
+                # JSON numbers outside JavaScript's safe integer range lose digits.
+                record[column] = str(value)
             elif isinstance(value, float) and value == float('inf'):
                 record[column] = 'Infinity'
             elif isinstance(value, float) and value == float('-inf'):
@@ -117,7 +122,8 @@ def _preview_records(df: pd.DataFrame, max_rows: int) -> list[dict]:
 def parse_excel_preview(save_path: str, max_rows: int = 10):
     sheets_data = []
     if is_csv_file(save_path):
-        df = pd.read_csv(save_path, engine='c')
+        # Keep integer columns with blanks out of float64 before serialization.
+        df = pd.read_csv(save_path, engine='c', dtype_backend='numpy_nullable')
         fields = []
         for col in df.columns:
             fields.append({

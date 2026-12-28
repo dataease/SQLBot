@@ -157,3 +157,31 @@ def test_preview_empty_cells_are_json_null(tmp_path, extension):
         {"row": 2, "price": None, "label": "present", "empty": None},
         {"row": 3, "price": 0.0, "label": "last", "empty": None},
     ]
+
+
+@pytest.mark.parametrize("with_blank", [False, True])
+def test_csv_preview_preserves_bigint_digits_and_integer_type(tmp_path, with_blank):
+    ids = [
+        9223372036854775807,
+        1234567890123456789,
+        9007199254740993,
+        8000000000000000001,
+        123456789012345678,
+        -(2**53),
+        2**53 - 1,
+        -(2**53 - 1),
+    ]
+    path = tmp_path / "bigint_orders.csv"
+    rows = [f"{i},{value}" for i, value in enumerate(ids, 1)]
+    if with_blank:
+        rows.append("9,")
+    path.write_text("record_no,order_id\n" + "\n".join(rows), encoding="utf-8")
+
+    [sheet] = parse_excel_preview(str(path))
+    assert sheet["fields"][1] == {"fieldName": "order_id", "fieldType": "int"}
+    preview = json.loads(json.dumps(sheet["data"], allow_nan=False))
+    expected = [str(value) for value in ids[:6]] + ids[6:]
+    assert [row["order_id"] for row in preview] == expected + ([None] if with_blank else [])
+    assert preview[0]["record_no"] == 1
+    imported = read_import_dataframe(str(path), "Sheet1", {"order_id": "int"})
+    assert imported["order_id"].dropna().tolist() == ids
