@@ -60,4 +60,4 @@ def test_check_params_rejects_illegal_key_with_equals_sign_in_value(functions):
     with pytest.raises(HTTPException) as error:
         functions["checkParams"]("local_infile=1=1", ["local_infile"])
 
-    assert error.value.detail == "Illegal Parameter: local_infile"
+    assert error.value.detail == "额外的数据库连接配置包含受限参数 local_infile，不支持该参数"

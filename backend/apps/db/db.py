@@ -108,7 +108,8 @@ def get_extra_config(conf: DatasourceConf):
             if len(kv) == 2 and kv[0] and kv[1]:
                 # Never allow driver options to enable server-requested local file reads.
                 if urllib.parse.unquote_plus(kv[0]).lower() in {"local_infile", "read_default_file", "read_default_group"}:
-                    raise HTTPException(status_code=500, detail=f'Illegal Parameter: {kv[0]}')
+                    from apps.db.extra_params import restricted_parameter_error
+                    raise restricted_parameter_error(kv[0])
                 config_dict[kv[0]] = kv[1]
             else:
                 raise Exception(f'param: {config} is error')
@@ -1406,7 +1407,8 @@ def checkParams(extraParams: str, illegalParams: List[str]):
         if kv and '=' in kv:
             k, v = kv.split('=', 1)
             if urllib.parse.unquote_plus(k).lower() in illegalParams:
-                raise HTTPException(status_code=500, detail=f'Illegal Parameter: {k}')
+                from apps.db.extra_params import restricted_parameter_error
+                raise restricted_parameter_error(k)
 
 
 import threading
