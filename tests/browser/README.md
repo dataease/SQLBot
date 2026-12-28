@@ -221,7 +221,7 @@ npm --prefix tests/browser test -- --config=platform-login.config.mjs
 
 夹具仅监听 `127.0.0.1:4251`，加载真实 `Handler.vue`、`SyncUserDing.vue`、平台 API
 和 HTTP 请求封装，替换用户 Store、导航、许可证状态及不相关的登录子组件。
-通过受控 HTTP 响应覆盖回调失败结束加载、安全提示、重新登录不重放旧授权码、
+通过受控 HTTP 响应覆盖回调失败结束加载、全局错误提示自动消失、原地清除回调参数且刷新不重放旧授权码、
 成功登录对照、同步失败后清理全屏遮罩、懒加载节点失败可重试及切换加载模式后的恢复。
 不访问业务数据库或企业微信；不替代真实扫码、配置或完整产品布局验收。
 `SQLBOT_BROWSER_SOURCE_ROOT` 可显式指向待对照版本的 `frontend/`，用于同配置基线验证。
