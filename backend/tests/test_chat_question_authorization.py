@@ -258,7 +258,7 @@ def test_mcp_markdown_download(question_app, monkeypatch, stream):
         assert download.tool_result([None, chunks[-1]], True, OWNER, ORIGINAL_RECORD, 2).startswith("Record ID:")
     assert image in text
     url = result.split("](")[1].split(")")[0] if stream else result["download_url"]
-    assert url.startswith("https://example.invalid/mcp/results/")
+    assert url.startswith("https://example.invalid/results/")
     assert "x" * 100 not in text
     headers = {"test-user": str(OWNER), "Authorization": f"Bearer {OWNER}"}
     response = client.get(url, headers=headers)
@@ -286,3 +286,12 @@ def test_mcp_small_response_preserves_format(stream):
     payload = {"success": True, "data": {"data": [{"value": "小结果"}]}}
     chunks = ["header\n", "小结果"] if stream else [payload]
     assert tool_result(chunks, stream, OWNER, ORIGINAL_RECORD, 1) == ("header\n小结果" if stream else payload)
+
+
+@pytest.mark.parametrize("suffix", ["images/", "images", ""])
+def test_mcp_download_uses_service_base_url(monkeypatch, suffix):
+    from apps.mcp import download
+
+    monkeypatch.setattr(download.settings, "SERVER_IMAGE_HOST", f"https://example.invalid/proxy/{suffix}")
+    url = download.download_url(OWNER, ORIGINAL_RECORD)
+    assert url.startswith(f"https://example.invalid/proxy/results/{ORIGINAL_RECORD}.md?")

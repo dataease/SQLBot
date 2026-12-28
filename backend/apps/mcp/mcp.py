@@ -100,7 +100,7 @@ def get_user(session: SessionDep, token: str):
 download_router = APIRouter()
 
 
-@download_router.get("/mcp/results/{record_id}.md")
+@download_router.get("/results/{record_id}.md")
 async def download_result(
     session: SessionDep, trans: Trans,
     record_id: Annotated[int, Path(gt=0, le=2**63 - 1)],

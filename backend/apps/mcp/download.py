@@ -4,7 +4,7 @@ import html
 import json
 import time
 from contextvars import ContextVar
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 import orjson
@@ -44,12 +44,11 @@ def valid_link(user_id, record_id, expires, proof):
 def download_url(user_id, record_id):
     expires = int(time.time()) + LINK_SECONDS
     proof = signature(user_id, record_id, expires)
-    # Only use the configured public MCP address, never an incoming Host header.
+    path = f"results/{record_id}.md?expires={expires}&proof={proof}"
     images = urlsplit(settings.SERVER_IMAGE_HOST)
-    base = ""
-    if images.scheme in ("http", "https") and images.netloc and "MCP_PORT" not in images.netloc:
-        base = f"{images.scheme}://{images.netloc}{images.path.rstrip('/').removesuffix('/images')}"
-    return f"{base}/mcp/results/{record_id}.md?expires={expires}&proof={proof}"
+    prefix = images.path.rstrip("/").removesuffix("/images")
+    base_url = images._replace(path=f"{prefix}/", query="", fragment="").geturl()
+    return urljoin(base_url, path)
 
 
 def fits(text):
