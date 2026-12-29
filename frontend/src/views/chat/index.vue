@@ -857,21 +857,14 @@ function onAnalysisAnswerError(id: number) {
 }
 
 function askAgain(message: ChatMessage) {
-  if (message.record?.question?.trim() === '') {
-    return
-  }
-  // regenerate
-  inputMessage.value = '/regenerate'
-  let regenerate_record_id = message.record?.id
-  if (message.record?.id == undefined && message.record?.regenerate_record_id) {
-    //只有当前对话内，上一次执行失败的重试会进这里
-    regenerate_record_id = message.record?.regenerate_record_id
-  }
-  if (regenerate_record_id) {
-    inputMessage.value = inputMessage.value + ' ' + regenerate_record_id
-  }
+  const record = message.record
+  if (!record?.question?.trim()) return
+
+  // A bare /regenerate would target the previous question if this one failed before saving.
+  const recordId = record.id ?? record.regenerate_record_id
+  inputMessage.value = recordId ? `/regenerate ${recordId}` : record.question
   nextTick(() => {
-    sendMessage(regenerate_record_id)
+    sendMessage(recordId)
   })
 }
 

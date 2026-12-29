@@ -1,4 +1,4 @@
-import { request } from '@/utils/request'
+import { type FullRequestConfig, request } from '@/utils/request'
 export const AuthApi = {
   login: (credentials: { username: string; password: string }) => {
     const entryCredentials = {
@@ -23,5 +23,5 @@ export const AuthApi = {
     return request.post('/login/change-pwd', entry)
   },
   logout: (data: any) => request.post('/login/logout', data),
-  info: () => request.get('/user/info'),
+  info: (config?: FullRequestConfig) => request.get('/user/info', config),
 }
