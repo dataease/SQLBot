@@ -1,4 +1,5 @@
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from functools import partial
 
 import pandas as pd
 
@@ -101,10 +102,10 @@ def read_import_dataframe(save_path: str, sheet_name: str, field_mapping: dict):
     return df
 
 
-def _preview_records(df: pd.DataFrame, max_rows: int) -> list[dict]:
+def _preview_records(df: pd.DataFrame) -> list[dict]:
     # JSON cannot represent infinities as numbers. Keep their sign visible in
     # the preview while continuing to represent empty cells as null.
-    records = df.head(max_rows).to_dict(orient='records')
+    records = df.to_dict(orient="records")
     for record in records:
         for column, value in record.items():
             if pd.isna(value):
@@ -119,39 +120,48 @@ def _preview_records(df: pd.DataFrame, max_rows: int) -> list[dict]:
     return records
 
 
+def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
+    # Keep integer columns with blanks out of float64 before serialization.
+    df = read_sheet(dtype_backend="numpy_nullable")
+    preview = df.head(max_rows).copy()
+    # Pandas treats literal text such as "NA" as missing. A column containing
+    # only these tokens and blanks can even be inferred as an empty integer.
+    missing = {col for col, values in df.items() if values.isna().all()}
+    text = {
+        col
+        for col, values in preview.items()
+        if isinstance(values.dtype, pd.StringDtype) and values.isna().any()
+    }
+    candidates = missing | text
+    if candidates and len(df):
+        # Only fully missing columns need values beyond the preview to infer their type.
+        literals = read_sheet(
+            usecols=lambda col: col in candidates,
+            nrows=None if missing else len(preview),
+            dtype="string",
+            keep_default_na=False,
+            na_values=[""],
+        )
+        for col in literals:
+            if literals[col].notna().any():
+                preview[col] = literals[col].head(len(preview))
+    return {
+        "sheetName": sheet_name,
+        "fields": [
+            {"fieldName": col, "fieldType": infer_field_type(preview[col].dtype)}
+            for col in preview.columns
+        ],
+        "data": _preview_records(preview),
+        "rows": len(df),
+    }
+
+
 def parse_excel_preview(save_path: str, max_rows: int = 10):
-    sheets_data = []
     if is_csv_file(save_path):
-        # Keep integer columns with blanks out of float64 before serialization.
-        df = pd.read_csv(save_path, engine='c', dtype_backend='numpy_nullable')
-        fields = []
-        for col in df.columns:
-            fields.append({
-                "fieldName": col,
-                "fieldType": infer_field_type(df[col].dtype)
-            })
-        sheets_data.append({
-            "sheetName": "Sheet1",
-            "fields": fields,
-            "data": _preview_records(df, max_rows),
-            "rows": len(df)
-        })
-    else:
-        sheet_names = pd.ExcelFile(save_path).sheet_names
-        for sheet_name in sheet_names:
-            df = pd.read_excel(
-                save_path, sheet_name=sheet_name, engine='calamine', dtype_backend='numpy_nullable'
-            )
-            fields = []
-            for col in df.columns:
-                fields.append({
-                    "fieldName": col,
-                    "fieldType": infer_field_type(df[col].dtype)
-                })
-            sheets_data.append({
-                "sheetName": sheet_name,
-                "fields": fields,
-                "data": _preview_records(df, max_rows),
-                "rows": len(df)
-            })
-    return sheets_data
+        read_csv = partial(pd.read_csv, save_path, engine="c")
+        return [_preview_sheet(read_csv, "Sheet1", max_rows)]
+    with pd.ExcelFile(save_path, engine="calamine") as workbook:
+        return [
+            _preview_sheet(partial(workbook.parse, sheet_name), sheet_name, max_rows)
+            for sheet_name in workbook.sheet_names
+        ]

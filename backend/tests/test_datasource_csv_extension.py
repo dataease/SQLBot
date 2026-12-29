@@ -159,6 +159,37 @@ def test_preview_empty_cells_are_json_null(tmp_path, extension):
     ]
 
 
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_preview_preserves_literal_text_and_infers_types_beyond_preview(
+    tmp_path, extension
+):
+    path = tmp_path / f"regions.{extension}"
+    frame = pd.DataFrame(
+        {
+            "region": ["NA", "NULL", None, "EU"],
+            "code": [None, None, None, "N/A"],
+            "units": ["NA", 2, 3, 4],
+        }
+    )
+    if extension == "csv":
+        frame.to_csv(path, index=False)
+    else:
+        frame.to_excel(path, index=False, engine="openpyxl")
+
+    [sheet] = parse_excel_preview(str(path), max_rows=3)
+    mapping = {field["fieldName"]: field["fieldType"] for field in sheet["fields"]}
+    assert sheet["rows"] == 4
+    assert sheet["data"] == [
+        {"region": "NA", "code": None, "units": None},
+        {"region": "NULL", "code": None, "units": 2},
+        {"region": None, "code": None, "units": 3},
+    ]
+    assert mapping == {"region": "string", "code": "string", "units": "int"}
+    imported = read_import_dataframe(str(path), sheet["sheetName"], mapping)
+    assert imported["region"].tolist() == ["NA", "NULL", pd.NA, "EU"]
+    assert imported["code"].tolist() == [pd.NA, pd.NA, pd.NA, "N/A"]
+
+
 @pytest.mark.parametrize("with_blank", [False, True])
 def test_csv_preview_preserves_bigint_digits_and_integer_type(tmp_path, with_blank):
     ids = [
