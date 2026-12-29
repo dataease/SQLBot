@@ -545,9 +545,8 @@ def test_mcp_ineligible_credentials_never_upgrade(environment, endpoint, changes
     response = e.client.post(
         f"/api/v1/mcp/{endpoint}", json={"username": "audit2", "password": PWD}
     )
-    # mcp_start's existing save_on_success_only audit wrapper suppresses an
-    # exception into null; either way it must never yield a token or write.
-    assert response.status_code == 400 or response.json() is None
+    # The save_on_success_only audit wrapper must let mcp_start's error through.
+    assert response.status_code == 400
     assert stored(e) == before
 
 
