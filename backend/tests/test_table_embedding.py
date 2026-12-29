@@ -740,6 +740,14 @@ class TestExplicitTableSelection:
         result = calc_table_embedding(tables, '比较采购订单和采购订单明细')
         assert {t['table_name'] for t in result} == {'short', 'long'}
 
+    def test_quoted_identifier_does_not_promote_a_partial_comment(self):
+        self.config.TABLE_EMBEDDING_COUNT = 1
+        tables = [self.table('orders', '订单'), self.table('订单明细', embedding=[0, 1])]
+        result = calc_table_embedding(tables, '查询 "订单明细"')
+        assert [t['table_name'] for t in result] == ['订单明细']
+        result = calc_table_embedding(tables, '比较 "订单明细" 和订单')
+        assert {t['table_name'] for t in result} == {'orders', '订单明细'}
+
     def test_duplicate_comments_keep_all_candidates(self):
         self.config.TABLE_EMBEDDING_COUNT = 1
         tables = [self.table('other'), self.table('a', '采购订单'), self.table('b', '采购订单')]
