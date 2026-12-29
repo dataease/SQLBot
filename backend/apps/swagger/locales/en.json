@@ -162,6 +162,7 @@
   "ask_recommend_questions": "AI Get Recommended Questions",
   "get_recommend_questions": "Query Recommended Questions",
   "ask_question": "Ask Question",
+  "generate_sql": "Generate SQL without executing the query",
   "analysis_or_predict": "Analyze Data / Predict Data",
   "export_chart_data": "Export Chart Data",
   "analysis_or_predict_action_type": "Type, allowed values: analysis | predict",

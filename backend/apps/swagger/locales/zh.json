@@ -162,6 +162,7 @@
   "ask_recommend_questions": "AI获取推荐提问",
   "get_recommend_questions": "查询推荐提问",
   "ask_question": "提问",
+  "generate_sql": "仅生成 SQL，不执行查询",
   "analysis_or_predict": "分析数据/预测数据",
   "export_chart_data": "导出图表数据",
   "analysis_or_predict_action_type": "类型，可传入值为：analysis | predict",

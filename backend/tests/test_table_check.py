@@ -57,17 +57,40 @@ def task(monkeypatch):
     return service
 
 
-def run(task, sql, reported_tables=None):
+def run(task, sql, reported_tables=None, finish_step=ChatFinishStep.QUERY_DATA):
+    """Run the task fixture with supplied SQL, model-reported tables and stop stage."""
     # Model-reported tables are deliberately independent of the real SQL.
     task.check_sql.return_value = sql, reported_tables or ["sales"]
     task.check_save_sql.return_value = sql
     results = list(
         llm.LLMService.run_task(
-            task, in_chat=False, stream=False, finish_step=ChatFinishStep.QUERY_DATA
+            task, in_chat=False, stream=False, finish_step=finish_step
         )
     )
     assert len(results) == 1
     return results[0]
+
+
+def test_generate_sql_returns_filtered_sql_without_execution(task):
+    """Check that the task fixture returns the saved SQL after row filtering."""
+    filtered = "SELECT id FROM sales WHERE region = 1"
+    task.generate_filter.return_value = "filtered model response"
+    task.check_save_sql.side_effect = [filtered]
+    result = run(task, "SELECT id FROM sales", finish_step=ChatFinishStep.GENERATE_SQL)
+    assert result["success"] is True
+    assert result["sql"] == filtered
+    assert "data" not in result
+    task.generate_filter.assert_called_once()
+    task.execute_sql.assert_not_called()
+    task.finish.assert_called_once()
+
+
+def test_generate_sql_rejects_unknown_table(task):
+    """Check that the task fixture rejects SQL outside its allowed tables."""
+    result = run(task, "SELECT id FROM other_table", finish_step=ChatFinishStep.GENERATE_SQL)
+    assert result["success"] is False
+    assert "sql" not in result
+    task.execute_sql.assert_not_called()
 
 
 @pytest.mark.parametrize(
