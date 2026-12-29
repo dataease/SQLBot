@@ -8,7 +8,7 @@ async function setup(page) {
 for (const [lang, message, retry] of [
   ['zh-CN', '登录失败，请重试或联系管理员。', '重新登录'],
   ['en', 'Login failed. Please try again or contact the administrator.', 'Log in again'],
-]) test(`callback failure ends loading and permits fresh login (${lang})`, async ({ page }) => {
+]) test(`callback failure shows inline alert and permits fresh login (${lang})`, async ({ page }) => {
   await setup(page)
   let calls = 0
   let documents = 0
@@ -21,17 +21,48 @@ for (const [lang, message, retry] of [
   })
   await page.goto(`/?lang=${lang}&code=synthetic-code&state=fit2cloud-wecom-qr#/login`)
   await expect(page.getByRole('status')).toHaveText('login ready')
-  const toast = page.locator('.ed-message--error')
-  await expect(toast).toHaveText(message)
+  const alert = page.locator('#app [role="alert"]')
+  await expect(alert).toBeVisible()
+  await expect(alert).toContainText(message)
+  await expect(alert.locator('.alert-icon')).toBeVisible()
+  await expect(page.locator('.ed-message--error')).toHaveCount(0)
   await expect(page.locator('body')).not.toContainText('synthetic-private-token-in-unsafe-old-error')
-  await expect(page.locator('#app [role="alert"]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: retry, exact: true })).toHaveCount(0)
+  const [alertBox, otherBox] = await Promise.all([
+    alert.boundingBox(),
+    page.locator('.sqlbot-other-login').boundingBox(),
+  ])
+  expect(alertBox.y + alertBox.height).toBeLessThanOrEqual(otherBox.y)
+  expect(await alert.evaluate(el => {
+    const s = getComputedStyle(el)
+    return [s.backgroundColor, s.justifyContent, s.alignItems]
+  })).toEqual(['rgb(254, 240, 240)', 'center', 'center'])
   await expect(page).toHaveURL('/#/login')
-  await expect(toast).toHaveCount(0)
   expect(documents).toBe(1)
   await page.reload()
   await expect(page.getByRole('status')).toHaveText('login ready')
-  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.locator('#app [role="alert"]')).toHaveCount(0)
+  expect(calls).toBe(1)
+})
+test('in-app callback failure shows retry and reloads without replaying the code', async ({ page }) => {
+  await setup(page)
+  let calls = 0
+  await page.route('**/api/v1/system/platform/sso/7', async r => {
+    calls++
+    await r.fulfill({ status: 503, json: 'synthetic-private-token-in-unsafe-old-error' })
+  })
+  await page.goto('/?code=synthetic-code&state=fit2cloud-dingtalk-client#/login')
+  await expect(page.getByRole('status')).toHaveText('login ready')
+  const alert = page.locator('#app [role="alert"]')
+  await expect(alert).toContainText('登录失败，请重试或联系管理员。')
+  await expect(alert.locator('.alert-divider')).toBeVisible()
+  await expect(page.locator('body')).not.toContainText('synthetic-private-token-in-unsafe-old-error')
+  await expect(page).toHaveURL('/#/login')
+  const retry = page.getByRole('button', { name: '重新登录', exact: true })
+  await expect(retry).toBeVisible()
+  await retry.click()
+  await expect(page.getByRole('status')).toHaveText('login ready')
+  await expect(page.locator('#app [role="alert"]')).toHaveCount(0)
   expect(calls).toBe(1)
 })
 test('successful callback retains token and navigates', async ({ page }) => {
