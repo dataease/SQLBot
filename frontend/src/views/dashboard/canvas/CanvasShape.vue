@@ -52,6 +52,20 @@ const props = defineProps({
 
 const { draggable } = toRefs(props)
 const shapeClick = (e: MouseEvent) => {
+  if (!props.canEdit && e.target instanceof Element) {
+    const link = e.target.closest('.preview-text a[href]')
+    if (
+      link instanceof HTMLAnchorElement &&
+      link.getAttribute('href')?.trim() &&
+      (link.protocol === 'https:' || link.protocol === 'http:')
+    ) {
+      // Keep unsaved edits open and let the browser follow the sanitized link once, even in a Tab.
+      link.target = '_blank'
+      link.relList.add('noopener', 'noreferrer')
+      return
+    }
+  }
+
   // Do not stopPropagation here: the click must reach window so components that
   // rely on a window-level click listener (e.g. the S2 table copy interaction,
   // which only enables Cmd/Ctrl+C when the last click landed on its canvas) work

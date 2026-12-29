@@ -10,13 +10,13 @@
       {{ t('dashboard.rich_text_tips') }}
     </div>
     <div
+      v-dompurify-html="configItem.propValue"
       draggable="false"
       :class="{ 'custom-text-content': true, 'preview-text': true, 'layer-hidden': !isDisabled }"
-      @keydown.stop
+      @keydown="onTextKeydown"
       @keyup.stop
       @mousedown.stop
       @dblclick.stop="setEdit"
-      v-dompurify-html="configItem.propValue"
     ></div>
     <editor
       :id="tinymceId"
@@ -85,7 +85,14 @@ const init = reactive({
 
 const isDisabled = computed(() => props.disabled || !configItem.value.editing)
 
+const onTextKeydown = (event: KeyboardEvent) => {
+  // Let the fullscreen handler receive Escape while a preview link has focus.
+  if (props.disabled && event.key === 'Escape') return
+  event.stopPropagation()
+}
+
 const setEdit = () => {
+  if (props.disabled) return
   configItem.value.editing = true
   dashboardStore.setCurComponent(configItem.value)
   nextTick(() => {
