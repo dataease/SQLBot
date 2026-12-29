@@ -926,11 +926,10 @@ def to_xml_string(_dict: list[dict] | dict, root: str = 'terminologies') -> str:
         end_index = pretty_xml.find('>') + 1
         pretty_xml = pretty_xml[end_index:].lstrip()
 
-    # 替换所有 XML 转义字符
+    # 只还原不会破坏 XML 结构的引号转义。'&lt;'、'&gt;'、'&amp;' 必须保留：
+    # 术语描述或示例 SQL 里出现 '&' 或 '<' 时，还原成原字符会让整段内容不再是
+    # 合法 XML，而这段文本要作为模板片段交给模型。
     escape_map = {
-        '&lt;': '<',
-        '&gt;': '>',
-        '&amp;': '&',
         '&quot;': '"',
         '&apos;': "'"
     }
