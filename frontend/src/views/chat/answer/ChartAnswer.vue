@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import BaseAnswer from './BaseAnswer.vue'
 import { Chat, chatApi, ChatInfo, type ChatMessage, ChatRecord, questionApi } from '@/api/chat.ts'
+import { AuthApi } from '@/api/login'
+import { useAssistantStore } from '@/stores/assistant'
+import { useUserStore } from '@/stores/user'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import ChartBlock from '@/views/chat/chat-block/ChartBlock.vue'
 import JSONBig from 'json-bigint'
 
@@ -82,24 +86,61 @@ const _loading = computed({
   },
 })
 
-const stopFlag = ref(false)
+const { t } = useI18n()
+let activeRequest: AbortController | undefined
 
-const sendMessage = async () => {
-  stopFlag.value = false
-  _loading.value = true
+async function checkWorkspace(record: ChatRecord, signal: AbortSignal) {
+  const user = useUserStore()
+  if (useAssistantStore().getAssistant || !user.getUid || !user.getOid) return
 
-  if (index.value < 0) {
-    _loading.value = false
+  // Read the server's workspace without updating the open page or its cached identity.
+  const info: { id: string | number; oid: string | number } | null = await AuthApi.info({
+    requestOptions: { silent: true },
+    signal,
+    timeout: 3000,
+  }).catch(() => null)
+  const records = props.currentChat.records
+  if (
+    signal.aborted ||
+    records[records.length - 1] !== record ||
+    !info?.oid ||
+    String(info.id) !== user.getUid ||
+    String(info.oid) === user.getOid
+  ) {
     return
   }
 
-  const currentRecord: ChatRecord = _currentChat.value.records[index.value]
+  record.error = t('qa.workspace_changed')
+  ElMessageBox.confirm(t('qa.ask_failed'), {
+    tip: record.error,
+    confirmButtonText: t('qa.refresh_page'),
+    cancelButtonText: t('common.cancel'),
+    autofocus: false,
+    callback: (action: string) => {
+      if (action === 'confirm') window.location.reload()
+    },
+  })
+}
 
-  let error: boolean = false
-  if (_currentChatId.value === undefined) {
-    error = true
+const sendMessage = async () => {
+  _loading.value = true
+
+  const currentRecord = _currentChat.value.records[index.value]
+  if (!currentRecord || _currentChatId.value === undefined) {
+    _loading.value = false
+    emits('error')
+    return
   }
-  if (error) return
+
+  const controller = new AbortController()
+  activeRequest = controller
+  const { signal } = controller
+
+  function fail(message?: string) {
+    if (signal.aborted) return
+    currentRecord.error = message?.trim() || t('qa.question_failed')
+    emits('error', currentRecord.id)
+  }
 
   try {
     _currentChat.value.latest_record_time = new Date()
@@ -109,12 +150,20 @@ const sendMessage = async () => {
       }
     })
 
-    const controller: AbortController = new AbortController()
     const param = {
       question: currentRecord.question,
       chat_id: _currentChatId.value,
     }
-    const response = await questionApi.add(param, controller)
+    const response: Response = await questionApi.add(param, controller)
+    if (signal.aborted) return
+    if (!response.ok || !response.body) {
+      fail()
+      // Cross-workspace questions can be rejected before the SSE stream starts.
+      if (response.status === 403 || response.status === 500) {
+        await checkWorkspace(currentRecord, signal)
+      }
+      return
+    }
     const reader = response.body.getReader()
     const decoder = new TextDecoder('utf-8')
 
@@ -123,17 +172,11 @@ const sendMessage = async () => {
 
     let tempResult = ''
 
-    while (true) {
-      if (stopFlag.value) {
-        controller.abort()
-        break
-      }
-
+    while (!signal.aborted) {
       const { done, value } = await reader.read()
-      if (done) {
-        _loading.value = false
-        break
-      }
+      if (signal.aborted) return
+      // A successful question always sends a finish event before EOF.
+      if (done) return fail()
 
       let chunk = decoder.decode(value, { stream: true })
       tempResult += chunk
@@ -147,6 +190,7 @@ const sendMessage = async () => {
       if (chunk && chunk.startsWith('data:{')) {
         if (split) {
           for (const str of split) {
+            if (signal.aborted) return
             let data
             try {
               data = JSONBig.parse(str.replace('data:{', '{'))
@@ -156,13 +200,7 @@ const sendMessage = async () => {
             }
 
             if (data.code && data.code !== 200) {
-              ElMessage({
-                message: data.msg,
-                type: 'error',
-                showClose: true,
-              })
-              _loading.value = false
-              return
+              return fail(data.msg)
             }
 
             switch (data.type) {
@@ -191,9 +229,7 @@ const sendMessage = async () => {
                 })
                 break
               case 'error':
-                currentRecord.error = data.content
-                emits('error', currentRecord.id)
-                break
+                return fail(data.content)
               case 'sql-result':
                 sql_answer += data.reasoning_content
                 _currentChat.value.records[index.value].sql_answer = sql_answer
@@ -218,24 +254,17 @@ const sendMessage = async () => {
                 break
               case 'finish':
                 emits('finish', currentRecord.id)
-                break
+                return
             }
             await nextTick()
           }
         }
       }
     }
-  } catch (error) {
-    if (!currentRecord.error) {
-      currentRecord.error = ''
-    }
-    if (currentRecord.error.trim().length !== 0) {
-      currentRecord.error = currentRecord.error + '\n'
-    }
-    currentRecord.error = currentRecord.error + 'Error:' + error
-    console.error('Error:', error)
-    emits('error')
+  } catch {
+    fail()
   } finally {
+    activeRequest = undefined
     _loading.value = false
   }
 }
@@ -260,7 +289,7 @@ function getChatData(recordId?: number) {
 }
 
 function stop() {
-  stopFlag.value = true
+  activeRequest?.abort()
   _loading.value = false
   emits('stop')
 }
