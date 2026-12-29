@@ -17,6 +17,10 @@ const props = defineProps({
     required: false,
     default: 'default',
   },
+  disabled: {
+    type: Boolean,
+    default: false,
+  },
 })
 
 import { computed, nextTick, onMounted, ref } from 'vue'
@@ -124,7 +128,10 @@ defineExpose({
 
 <template>
   <div class="chart-base-container">
-    <div class="header-bar flex-gap-fallback">
+    <div
+      class="header-bar flex-gap-fallback"
+      :class="{ dragHandle: showPosition === 'canvas' && !disabled }"
+    >
       <div class="title">
         {{ viewInfo.chart.title }}
       </div>
@@ -220,17 +227,28 @@ defineExpose({
   background: #fff;
   padding: 12px !important;
   border-radius: 12px;
+  cursor: default;
   div::-webkit-scrollbar {
     width: 0 !important;
     height: 0 !important;
   }
   .header-bar {
+    box-sizing: content-box;
     height: 32px;
     display: flex;
-    margin-bottom: 16px;
+    padding-bottom: 16px;
 
     align-items: center;
     flex-direction: row;
+
+    &.dragHandle {
+      cursor: move;
+
+      // CanvasCore checks the mouse target itself, so let the header receive title drags.
+      .title {
+        pointer-events: none;
+      }
+    }
 
     .tool-btn {
       width: 24px;
