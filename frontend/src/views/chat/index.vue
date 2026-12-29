@@ -479,13 +479,12 @@ import icon_send_filled from '@/assets/svg/icon_send_filled.svg'
 import { useAssistantStore } from '@/stores/assistant'
 import { onClickOutside } from '@vueuse/core'
 import { useAppearanceStoreWithOut } from '@/stores/appearance'
-import { useUserStore } from '@/stores/user'
+import { useChatModelCheck } from './useChatModelCheck'
 import { debounce } from 'lodash-es'
 import { isMobile, isSupportFlexGap } from '@/utils/utils'
-import router from '@/router'
 import QuickQuestion from '@/views/chat/QuickQuestion.vue'
 import { useChatConfigStore } from '@/stores/chatConfig.ts'
-const userStore = useUserStore()
+const checkChatModel = useChatModelCheck()
 const props = defineProps<{
   startChatDsId?: number | string
   welcomeDesc?: string
@@ -646,33 +645,7 @@ const createNewChatSimple = async () => {
 }
 
 const createNewChat = async () => {
-  try {
-    await chatApi.checkLLMModel()
-  } catch (error: any) {
-    console.error(error)
-    const errorMsg =
-      typeof error.response?.data === 'string' ? error.response.data : t('model.default_miss')
-    let confirm_text = t('datasource.got_it')
-    if (userStore.isAdmin) {
-      confirm_text = t('model.to_config')
-    }
-    ElMessageBox.confirm(t('qa.ask_failed'), {
-      confirmButtonType: 'primary',
-      tip: errorMsg,
-      showCancelButton: userStore.isAdmin,
-      confirmButtonText: confirm_text,
-      cancelButtonText: t('common.cancel'),
-      customClass: 'confirm-no_icon',
-      autofocus: false,
-      showClose: false,
-      callback: (val: string) => {
-        if (userStore.isAdmin && val === 'confirm') {
-          router.push('/system/workspace')
-        }
-      },
-    })
-    return
-  }
+  if (!(await checkChatModel())) return
   goEmpty()
   if (!isCompletePage.value && !selectAssistantDs.value) {
     currentChat.value = new ChatInfo()

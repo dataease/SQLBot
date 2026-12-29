@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import { ref, computed, onMounted, reactive } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   workspaceList,
   workspaceUserList,
@@ -90,18 +91,17 @@ const fieldListWithSearch = computed(() => {
     ele.name.toLowerCase().includes(keywordsMember.value.toLowerCase())
   )
 })
-const currentTable = ref<any>({ id: 1, name: '' })
+const route = useRoute()
+const router = useRouter()
+const workspaceId = route.query.workspaceId
+const currentTable = ref<any>({ id: typeof workspaceId === 'string' ? workspaceId : 1, name: '' })
 const init = () => {
   workspaceList().then((res) => {
     tableList.value = res
-    if (currentTable.value.id) {
-      tableList.value.forEach((ele: any) => {
-        if (ele.id === currentTable.value.id) {
-          currentTable.value.name = ele.name
-          clickTable(ele)
-        }
-      })
-    }
+    const selected = tableList.value.find(
+      (item) => String(item.id) === String(currentTable.value.id)
+    )
+    if (selected) clickTable(selected)
   })
 }
 
@@ -140,6 +140,10 @@ const pageInfo = reactive({
 
 const clickTable = (table: any) => {
   currentTable.value = table
+  const id = String(table.id)
+  if (typeof route.query.workspaceId === 'string' && route.query.workspaceId !== id) {
+    void router.replace({ query: { ...route.query, workspaceId: id } })
+  }
   pageInfo.currentPage = 1
   search()
 }
