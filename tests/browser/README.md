@@ -165,6 +165,17 @@ npm --prefix tests/browser test -- --config=welcome-language.config.mjs
 后端 `tests/test_assistant_welcome_defaults.py` 提取真实 Schema 和保存函数，验证空字符串覆盖、
 省略字段保留、会话提交和缓存失效；它同样隔离鉴权与数据库。
 
+## 表关系画布自适应缩放回归
+
+```sh
+npm --prefix tests/browser test -- --config=table-relationship.config.mjs
+```
+
+夹具仅监听 `127.0.0.1:4291`，加载真实 `TableRelationship.vue`、X6 画布和前端依赖，
+通过替换数据源接口返回仅含单个多字段表节点的已保存数据。覆盖重新进入表关系管理时
+节点不再被放大超出画布、节点与全部字段端口完整位于画布可视区内。不启动后端或数据库，
+不替代真实数据源保存与完整页面验收。
+
 ## CAS 地址与编辑组件回归
 
 ```sh

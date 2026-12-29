@@ -285,6 +285,27 @@ const initGraph = () => {
   })
 }
 
+const getContentRect = (cells: any[]) => {
+  const nodes = cells.filter((item: any) => item.shape !== 'edge')
+  if (!nodes.length) return null
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  nodes.forEach((item: any) => {
+    const x = Number.parseInt(item.position.x)
+    const y = Number.parseInt(item.position.y)
+    const portCount = Array.isArray(item.ports) ? item.ports.length : 0
+    // 字段端口渲染在节点表头下方，节点高度只含表头，自适应缩放需把端口区域一并计入
+    const height = LINE_HEIGHT + 15 + portCount * LINE_HEIGHT
+    minX = Math.min(minX, x)
+    minY = Math.min(minY, y)
+    maxX = Math.max(maxX, x + NODE_WIDTH)
+    maxY = Math.max(maxY, y + height)
+  })
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+}
+
 const getTableData = () => {
   loading.value = true
   datasourceApi
@@ -314,7 +335,10 @@ const getTableData = () => {
           }
         })
         graph.resetCells(cells.value)
-        graph.zoomToFit({ padding: 100 })
+        const contentRect = getContentRect(data)
+        if (contentRect) {
+          graph.zoomToRect(contentRect, { padding: 100, maxScale: 1 })
+        }
         emits('getTableName', [...nodeIds.value])
       })
     })
