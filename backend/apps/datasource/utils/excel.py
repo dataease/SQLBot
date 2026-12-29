@@ -139,7 +139,9 @@ def parse_excel_preview(save_path: str, max_rows: int = 10):
     else:
         sheet_names = pd.ExcelFile(save_path).sheet_names
         for sheet_name in sheet_names:
-            df = pd.read_excel(save_path, sheet_name=sheet_name, engine='calamine')
+            df = pd.read_excel(
+                save_path, sheet_name=sheet_name, engine='calamine', dtype_backend='numpy_nullable'
+            )
             fields = []
             for col in df.columns:
                 fields.append({

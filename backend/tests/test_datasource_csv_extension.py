@@ -185,3 +185,19 @@ def test_csv_preview_preserves_bigint_digits_and_integer_type(tmp_path, with_bla
     assert preview[0]["record_no"] == 1
     imported = read_import_dataframe(str(path), "Sheet1", {"order_id": "int"})
     assert imported["order_id"].dropna().tolist() == ids
+
+
+@pytest.mark.parametrize("with_blank", [False, True])
+def test_excel_preview_preserves_text_order_ids(tmp_path, with_blank):
+    path = tmp_path / "orders.xlsx"
+    ids = ["9007199254740992", "9007199254740993"]
+    values = ids + ([None] if with_blank else [])
+    pd.DataFrame({"row": range(1, len(values) + 1), "order_id": values}).to_excel(
+        path, index=False, engine="openpyxl"
+    )
+
+    [sheet] = parse_excel_preview(str(path))
+    assert [row["order_id"] for row in sheet["data"]] == values
+    assert sheet["fields"][1] == {"fieldName": "order_id", "fieldType": "int"}
+    imported = read_import_dataframe(str(path), "Sheet1", {"order_id": "int"})
+    assert imported["order_id"].dropna().tolist() == list(map(int, ids))
