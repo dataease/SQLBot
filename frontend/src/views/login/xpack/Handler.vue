@@ -1,4 +1,14 @@
 <template>
+  <div v-if="platformLoginMsg" class="platform-login-alert" role="alert">
+    <icon_error class="alert-icon" />
+    <span class="alert-text">{{ platformLoginMsg }}</span>
+    <template v-if="showRetryLogin">
+      <span class="alert-divider" aria-hidden="true"></span>
+      <el-button type="primary" link class="retry-btn" @click="retryPlatformLogin">
+        {{ t('login.retry_login') }}
+      </el-button>
+    </template>
+  </div>
   <div v-if="loginCategory.qrcode" :class="{ 'de-qr-hidden': !qrStatus }">
     <QrTab
       v-if="qrStatus"
@@ -51,7 +61,7 @@
 
 <script lang="ts" setup>
 import { ref, onMounted, nextTick, computed } from 'vue'
-import { ElMessage } from 'element-plus-secondary'
+import icon_error from '@/assets/svg/icon_error.svg'
 import QrcodeLdap from './QrcodeLdap.vue'
 import LdapLoginForm from './LdapLoginForm.vue'
 
@@ -96,6 +106,12 @@ interface RedirectDialogResult {
   cancel: (reason?: string) => void
 }
 
+const platformLoginMsg = ref('')
+const showRetryLogin = ref(false)
+const retryPlatformLogin = () => {
+  // Reload the cleaned address so the used authorization code is never replayed.
+  window.location.reload()
+}
 const { wsCache } = useCache()
 const userStore = useUserStore()
 const qrStatus = ref(false)
@@ -341,11 +357,13 @@ const third_party_authentication = (state?: string) => {
     })
     .catch(() => {
       userStore.setToken('')
+      // Decide before the callback state is removed from the address.
+      showRetryLogin.value = !!isPlatformClient()
+      // Do not render raw server/database errors, which may contain credentials.
+      platformLoginMsg.value = t('login.platform_login_failed')
       updateLoading(false, 0)
       // Drop the used authorization code without restarting the default SSO flow.
       window.history.replaceState(window.history.state, '', getSQLBotAddr() + window.location.hash)
-      // Do not render raw server/database errors, which may contain credentials.
-      ElMessage.error(t('login.platform_login_failed'))
     })
   return findKey
 }
@@ -428,6 +446,45 @@ onMounted(() => {
 </script>
 
 <style lang="less" scoped>
+.platform-login-alert {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: 8px 16px;
+  margin: 16px 0 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  column-gap: 8px;
+  background-color: #fef0f0;
+  border-radius: 6px;
+  color: #f54a45;
+  font-size: 14px;
+  line-height: 20px;
+
+  .alert-icon {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+  }
+
+  .alert-divider {
+    flex-shrink: 0;
+    width: 1px;
+    height: 16px;
+    background-color: #fcc4c4;
+  }
+
+  .retry-btn {
+    padding: 0;
+    height: 20px;
+    font-size: 14px;
+    font-weight: 500;
+    --ed-button-text-color: var(--ed-color-primary, #00b0a8);
+    --ed-button-hover-text-color: var(--ed-color-primary, #00b0a8);
+    --ed-button-active-text-color: var(--ed-color-primary, #00b0a8);
+  }
+}
 .login-list {
   width: 100%;
   display: flex;
