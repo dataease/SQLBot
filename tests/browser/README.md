@@ -52,6 +52,8 @@ npm --prefix tests/browser run cli -- -s=tooling close
 
 多指标柱状图的百分比格式回归使用本地前端依赖打包 SQLBot 柱状图组件，在 Chrome 中悬停检查销售额和利润率的单位。运行 `npm --prefix tests/browser test -- --config=chart-percent.config.mjs`。
 
+问数结果表排序回归运行 `npm --prefix tests/browser test -- --config=chart-table.config.mjs`。使用已安装的前端依赖，在 Chrome 中点击表头，核对负小数、高精度数值、空值及文本的顺序，以及取消单列和多列排序后的行序。无需启动后端。
+
 折线图回归运行 `npm --prefix tests/browser test -- --config=chart-line.config.mjs`。用本地前端依赖在 Chrome 中渲染折线图，检查横纵轴标题、数值年份图例筛选、字符串分组和多指标提示框。无需启动后端。
 
 ```sh
