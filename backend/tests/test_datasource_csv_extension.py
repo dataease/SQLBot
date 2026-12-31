@@ -190,6 +190,35 @@ def test_preview_preserves_literal_text_and_infers_types_beyond_preview(
     assert imported["code"].tolist() == [pd.NA, pd.NA, pd.NA, "N/A"]
 
 
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_preview_restores_literal_text_in_boolean_like_columns(tmp_path, extension):
+    path = tmp_path / f"flags.{extension}"
+    frame = pd.DataFrame(
+        {
+            "region": ["EU", "NA", None, "East", "West"],
+            "status": ["TRUE", "NA", "FALSE", None, "TRUE"],
+            "flag": [True, None, False, True, False],
+        }
+    )
+    if extension == "csv":
+        frame.to_csv(path, index=False)
+    else:
+        frame.to_excel(path, index=False, engine="openpyxl")
+
+    [sheet] = parse_excel_preview(str(path), max_rows=4)
+    assert sheet["rows"] == 5
+    assert sheet["data"] == [
+        {"region": "EU", "status": "TRUE", "flag": True},
+        {"region": "NA", "status": "NA", "flag": None},
+        {"region": None, "status": "FALSE", "flag": False},
+        {"region": "East", "status": None, "flag": True},
+    ]
+    mapping = {field["fieldName"]: field["fieldType"] for field in sheet["fields"]}
+    assert mapping["status"] == "string"
+    imported = read_import_dataframe(str(path), sheet["sheetName"], mapping)
+    assert imported["status"].tolist() == ["TRUE", "NA", "FALSE", pd.NA, "TRUE"]
+
+
 @pytest.mark.parametrize("with_blank", [False, True])
 def test_csv_preview_preserves_bigint_digits_and_integer_type(tmp_path, with_blank):
     ids = [

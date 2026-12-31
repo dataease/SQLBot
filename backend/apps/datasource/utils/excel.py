@@ -126,11 +126,16 @@ def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
     preview = df.head(max_rows).copy()
     # Pandas treats literal text such as "NA" as missing. A column containing
     # only these tokens and blanks can even be inferred as an empty integer.
-    missing = {col for col, values in df.items() if values.isna().all()}
+    missing = {
+        col
+        for col, values in preview.items()
+        if values.isna().all() and df[col].isna().all()
+    }
     text = {
         col
         for col, values in preview.items()
-        if isinstance(values.dtype, pd.StringDtype) and values.isna().any()
+        if isinstance(values.dtype, (pd.StringDtype, pd.BooleanDtype))
+        and values.isna().any()
     }
     candidates = missing | text
     if candidates and len(df):
@@ -138,13 +143,21 @@ def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
         literals = read_sheet(
             usecols=lambda col: col in candidates,
             nrows=None if missing else len(preview),
-            dtype="string",
+            # Keep native Excel booleans distinct from text such as "TRUE".
+            dtype={
+                col: object if isinstance(df[col].dtype, pd.BooleanDtype) else "string"
+                for col in candidates
+            },
             keep_default_na=False,
             na_values=[""],
         )
         for col in literals:
-            if literals[col].notna().any():
-                preview[col] = literals[col].head(len(preview))
+            values = literals[col].head(len(preview))
+            # Preserve inferred booleans when the missing cells really are blank.
+            if (col in missing and literals[col].notna().any()) or (
+                preview[col].isna() & values.notna()
+            ).any():
+                preview[col] = values
     return {
         "sheetName": sheet_name,
         "fields": [
