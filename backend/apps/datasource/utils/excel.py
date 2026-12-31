@@ -131,10 +131,14 @@ def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
         for col, values in preview.items()
         if values.isna().all() and df[col].isna().all()
     }
+    # CSV chunks with different inferred types can combine into object.
     text = {
         col
         for col, values in preview.items()
-        if isinstance(values.dtype, (pd.StringDtype, pd.BooleanDtype))
+        if (
+            isinstance(values.dtype, (pd.StringDtype, pd.BooleanDtype))
+            or values.dtype == object
+        )
         and values.isna().any()
     }
     candidates = missing | text
@@ -145,7 +149,9 @@ def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
             nrows=None if missing else len(preview),
             # Keep native Excel booleans distinct from text such as "TRUE".
             dtype={
-                col: object if isinstance(df[col].dtype, pd.BooleanDtype) else "string"
+                col: object
+                if isinstance(df[col].dtype, pd.BooleanDtype) or df[col].dtype == object
+                else "string"
                 for col in candidates
             },
             keep_default_na=False,

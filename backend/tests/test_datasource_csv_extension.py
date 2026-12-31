@@ -219,6 +219,34 @@ def test_preview_restores_literal_text_in_boolean_like_columns(tmp_path, extensi
     assert imported["status"].tolist() == ["TRUE", "NA", "FALSE", pd.NA, "TRUE"]
 
 
+def test_csv_preview_preserves_literal_text_across_parser_chunks(tmp_path):
+    path = tmp_path / "regions.csv"
+    # With eight columns the C parser reads 65,536 rows per chunk. Only the
+    # last row reveals text in boolean-like, empty and numeric-looking columns.
+    path.write_text(
+        "status,region,code,a,b,c,d,e\n"
+        "NA,NA,NA,1,2,3,4,5\n"
+        + "TRUE,,001,1,2,3,4,5\n" * 65_535
+        + "active,EU,EU,1,2,3,4,5\n",
+        encoding="utf-8",
+    )
+
+    [sheet] = parse_excel_preview(str(path), max_rows=2)
+    assert sheet["rows"] == 65_537
+    assert [(r["status"], r["region"], r["code"]) for r in sheet["data"]] == [
+        ("NA", "NA", "NA"),
+        ("TRUE", None, "001"),
+    ]
+    mapping = {field["fieldName"]: field["fieldType"] for field in sheet["fields"]}
+    assert mapping["status"] == mapping["region"] == mapping["code"] == "string"
+    assert mapping["a"] == "int"
+    imported = read_import_dataframe(str(path), sheet["sheetName"], mapping)
+    sample = imported.iloc[[0, 1, -1]]
+    assert sample["status"].tolist() == ["NA", "TRUE", "active"]
+    assert sample["region"].tolist() == ["NA", pd.NA, "EU"]
+    assert sample["code"].tolist() == ["NA", "001", "EU"]
+
+
 @pytest.mark.parametrize("with_blank", [False, True])
 def test_csv_preview_preserves_bigint_digits_and_integer_type(tmp_path, with_blank):
     ids = [
