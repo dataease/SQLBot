@@ -159,6 +159,103 @@ def test_preview_empty_cells_are_json_null(tmp_path, extension):
     ]
 
 
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_preview_preserves_literal_text_and_infers_types_beyond_preview(
+    tmp_path, extension
+):
+    path = tmp_path / f"regions.{extension}"
+    frame = pd.DataFrame(
+        {
+            "region": ["NA", "NULL", None, "EU"],
+            "code": [None, None, None, "N/A"],
+            "units": ["NA", 2, 3, 4],
+        }
+    )
+    if extension == "csv":
+        frame.to_csv(path, index=False)
+    else:
+        frame.to_excel(path, index=False, engine="openpyxl")
+
+    [sheet] = parse_excel_preview(str(path), max_rows=3)
+    mapping = {field["fieldName"]: field["fieldType"] for field in sheet["fields"]}
+    assert sheet["rows"] == 4
+    assert sheet["data"] == [
+        {"region": "NA", "code": None, "units": None},
+        {"region": "NULL", "code": None, "units": 2},
+        {"region": None, "code": None, "units": 3},
+    ]
+    assert mapping == {"region": "string", "code": "string", "units": "int"}
+    imported = read_import_dataframe(str(path), sheet["sheetName"], mapping)
+    assert imported["region"].tolist() == ["NA", "NULL", pd.NA, "EU"]
+    assert imported["code"].tolist() == [pd.NA, pd.NA, pd.NA, "N/A"]
+
+
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_preview_restores_literal_text_in_boolean_like_columns(tmp_path, extension):
+    path = tmp_path / f"flags.{extension}"
+    frame = pd.DataFrame(
+        {
+            "region": ["EU", "NA", None, "East", "West"],
+            "status": ["TRUE", "NA", "FALSE", None, "TRUE"],
+            "flag": [True, None, False, True, False],
+        }
+    )
+    if extension == "csv":
+        frame.to_csv(path, index=False)
+    else:
+        frame.to_excel(path, index=False, engine="openpyxl")
+
+    [sheet] = parse_excel_preview(str(path), max_rows=4)
+    assert sheet["rows"] == 5
+    assert sheet["data"] == [
+        {"region": "EU", "status": "TRUE", "flag": True},
+        {"region": "NA", "status": "NA", "flag": None},
+        {"region": None, "status": "FALSE", "flag": False},
+        {"region": "East", "status": None, "flag": True},
+    ]
+    mapping = {field["fieldName"]: field["fieldType"] for field in sheet["fields"]}
+    assert mapping["status"] == "string"
+    imported = read_import_dataframe(str(path), sheet["sheetName"], mapping)
+    assert imported["status"].tolist() == ["TRUE", "NA", "FALSE", pd.NA, "TRUE"]
+
+
+def test_csv_preview_preserves_literal_text_across_parser_chunks(tmp_path):
+    path = tmp_path / "regions.csv"
+    # With eight columns the C parser reads 65,536 rows per chunk. Only the
+    # last row reveals text in boolean-like, empty and numeric-looking columns.
+    path.write_text(
+        "status,region,code,flag,sku,branch,a,b\n"
+        "NA,NA,NA,TRUE,001,,1,2\n"
+        + "TRUE,,001,TRUE,001,002,1,2\n" * 65_534
+        + "TRUE,,001,NA,001,002,1,2\n"
+        + "active,EU,EU,active,EU,EU,1,2\n",
+        encoding="utf-8",
+    )
+
+    [sheet] = parse_excel_preview(str(path), max_rows=2)
+    assert sheet["rows"] == 65_537
+    assert [(r["status"], r["region"], r["code"]) for r in sheet["data"]] == [
+        ("NA", "NA", "NA"),
+        ("TRUE", None, "001"),
+    ]
+    # A missing token outside the preview, no missing token, and a true blank.
+    assert [(r["flag"], r["sku"], r["branch"]) for r in sheet["data"]] == [
+        ("TRUE", "001", None),
+        ("TRUE", "001", "002"),
+    ]
+    mapping = {field["fieldName"]: field["fieldType"] for field in sheet["fields"]}
+    assert mapping["status"] == mapping["region"] == mapping["code"] == "string"
+    assert mapping["a"] == "int"
+    imported = read_import_dataframe(str(path), sheet["sheetName"], mapping)
+    sample = imported.iloc[[0, 1, -1]]
+    assert sample["status"].tolist() == ["NA", "TRUE", "active"]
+    assert sample["region"].tolist() == ["NA", pd.NA, "EU"]
+    assert sample["code"].tolist() == ["NA", "001", "EU"]
+    assert sample["flag"].tolist() == ["TRUE", "TRUE", "active"]
+    assert sample["sku"].tolist() == ["001", "001", "EU"]
+    assert sample["branch"].tolist() == [pd.NA, "002", "EU"]
+
+
 @pytest.mark.parametrize("with_blank", [False, True])
 def test_csv_preview_preserves_bigint_digits_and_integer_type(tmp_path, with_blank):
     ids = [
