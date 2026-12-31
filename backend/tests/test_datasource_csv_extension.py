@@ -224,10 +224,11 @@ def test_csv_preview_preserves_literal_text_across_parser_chunks(tmp_path):
     # With eight columns the C parser reads 65,536 rows per chunk. Only the
     # last row reveals text in boolean-like, empty and numeric-looking columns.
     path.write_text(
-        "status,region,code,a,b,c,d,e\n"
-        "NA,NA,NA,1,2,3,4,5\n"
-        + "TRUE,,001,1,2,3,4,5\n" * 65_535
-        + "active,EU,EU,1,2,3,4,5\n",
+        "status,region,code,flag,sku,branch,a,b\n"
+        "NA,NA,NA,TRUE,001,,1,2\n"
+        + "TRUE,,001,TRUE,001,002,1,2\n" * 65_534
+        + "TRUE,,001,NA,001,002,1,2\n"
+        + "active,EU,EU,active,EU,EU,1,2\n",
         encoding="utf-8",
     )
 
@@ -237,6 +238,11 @@ def test_csv_preview_preserves_literal_text_across_parser_chunks(tmp_path):
         ("NA", "NA", "NA"),
         ("TRUE", None, "001"),
     ]
+    # A missing token outside the preview, no missing token, and a true blank.
+    assert [(r["flag"], r["sku"], r["branch"]) for r in sheet["data"]] == [
+        ("TRUE", "001", None),
+        ("TRUE", "001", "002"),
+    ]
     mapping = {field["fieldName"]: field["fieldType"] for field in sheet["fields"]}
     assert mapping["status"] == mapping["region"] == mapping["code"] == "string"
     assert mapping["a"] == "int"
@@ -245,6 +251,9 @@ def test_csv_preview_preserves_literal_text_across_parser_chunks(tmp_path):
     assert sample["status"].tolist() == ["NA", "TRUE", "active"]
     assert sample["region"].tolist() == ["NA", pd.NA, "EU"]
     assert sample["code"].tolist() == ["NA", "001", "EU"]
+    assert sample["flag"].tolist() == ["TRUE", "TRUE", "active"]
+    assert sample["sku"].tolist() == ["001", "001", "EU"]
+    assert sample["branch"].tolist() == [pd.NA, "002", "EU"]
 
 
 @pytest.mark.parametrize("with_blank", [False, True])

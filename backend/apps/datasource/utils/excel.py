@@ -120,7 +120,7 @@ def _preview_records(df: pd.DataFrame) -> list[dict]:
     return records
 
 
-def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
+def _preview_sheet(read_sheet, sheet_name: str, max_rows: int, *, csv: bool = False):
     # Keep integer columns with blanks out of float64 before serialization.
     df = read_sheet(dtype_backend="numpy_nullable")
     preview = df.head(max_rows).copy()
@@ -131,7 +131,9 @@ def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
         for col, values in preview.items()
         if values.isna().all() and df[col].isna().all()
     }
-    # CSV chunks with different inferred types can combine into object.
+    # CSV chunks can combine into object after earlier chunks have already
+    # converted text like "001" to 1, even when the preview has no blanks.
+    mixed = {col for col, values in preview.items() if csv and values.dtype == object}
     text = {
         col
         for col, values in preview.items()
@@ -141,7 +143,7 @@ def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
         )
         and values.isna().any()
     }
-    candidates = missing | text
+    candidates = missing | text | mixed
     if candidates and len(df):
         # Only fully missing columns need values beyond the preview to infer their type.
         literals = read_sheet(
@@ -160,9 +162,11 @@ def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
         for col in literals:
             values = literals[col].head(len(preview))
             # Preserve inferred booleans when the missing cells really are blank.
-            if (col in missing and literals[col].notna().any()) or (
-                preview[col].isna() & values.notna()
-            ).any():
+            if (
+                col in mixed
+                or (col in missing and literals[col].notna().any())
+                or (preview[col].isna() & values.notna()).any()
+            ):
                 preview[col] = values
     return {
         "sheetName": sheet_name,
@@ -178,7 +182,7 @@ def _preview_sheet(read_sheet, sheet_name: str, max_rows: int):
 def parse_excel_preview(save_path: str, max_rows: int = 10):
     if is_csv_file(save_path):
         read_csv = partial(pd.read_csv, save_path, engine="c")
-        return [_preview_sheet(read_csv, "Sheet1", max_rows)]
+        return [_preview_sheet(read_csv, "Sheet1", max_rows, csv=True)]
     with pd.ExcelFile(save_path, engine="calamine") as workbook:
         return [
             _preview_sheet(partial(workbook.parse, sheet_name), sheet_name, max_rows)
